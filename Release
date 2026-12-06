@@ -6,19 +6,19 @@ Codename: ios
 Architectures: iphoneos-arm64 iphoneos-arm
 Components: main
 Description: Official Rootless Sileo/Zebra APT Repository for ROLAutoPlay Pro (Realm of Legends iOS 15+)
-Date: Sun, 06 Dec 2026 05:19:58 +0000
+Date: Sun, 06 Dec 2026 22:27:46 +0000
 MD5Sum:
- bd2078c99c9090876091b3cbc73b1961      726 Packages
- 2aee85674e1ba91e77338c8cc38430c0      480 Packages.gz
- f20d6a49f9182402d1b012343a87f5cc      552 Packages.bz2
- c6655e0e7a7b67f0ed00b20f2c675ebc      552 Packages.xz
+ fddd44f593ace51e9168b8b86b43d00d      730 Packages
+ c88c691a8b81499c156fe8fe9e0c942d      486 Packages.gz
+ 4938a85f496af0d0b7c06faa91ccd413      566 Packages.bz2
+ 40d189b5a0fa9a5f76661528d15bc82a      556 Packages.xz
 SHA1:
- 9ae8f4dd46f932b70d35a529c7c0bfbbfda1a170      726 Packages
- 1d9272789d9be48347bb772c0bff2c7e8c9b0e40      480 Packages.gz
- 8e004ae4a0b2bf72787c022748481d84dfb28316      552 Packages.bz2
- a4e4c403963f93053369a43c007cf592db6b8f54      552 Packages.xz
+ c73b0b14bdc83167b60a24947e8d90ec9ead14cd      730 Packages
+ 94c6e813b423fc2d7e768fdb8ffb84f231229693      486 Packages.gz
+ 1a7150118ad990566a78464f84d4ed65a663bb38      566 Packages.bz2
+ 6f64cf569e7691e62b68f2fd20f63fde07c28476      556 Packages.xz
 SHA256:
- d3e37805a94c4fe7e175c40ea8bc7f45c022102eabb56edf0acbb901097eaf71      726 Packages
- 8ece129baa40ba9522802403bac32c0aa32c9518d0f50d45543fa89d1afe228a      480 Packages.gz
- 293e85549c3e42d605f6950e346739cf960d0b712f069852354e88d3526d5845      552 Packages.bz2
- e1926c8f912bc30c7e31806824111abe9210f091d20eaf055cb21e112adbd6f4      552 Packages.xz
+ f449ff8f29dfb17ce7d5529d51b25b30b7a346261b3b45c277ada1b580829d25      730 Packages
+ d5aee2276ce787ab2cb314667cd4902aeff824cff8b519b80f2461fee7c86289      486 Packages.gz
+ 9fc95333c8691ece2b95d4af23e1761e56cd77c50d77764af61c6b558e51c6ed      566 Packages.bz2
+ 53ffcfc69470d677a66454bc68f8d0b11c84af76c1463a4bae89c879e0c487af      556 Packages.xz
