@@ -2,14 +2,11 @@
 
 All-in-One iOS Rootless Tweak (`ROLAutoPlay`), Companion Control App (`ROLControl.app`), System Proxy/Watchdog Daemons (`rol_sysproxy`, `rol_watchdog.sh`), and Web Cluster Manager (`cluster_manager`) for **Realm of Legends** on jailbroken iOS 15+ (`arm64` / `rootless`).
 
-## Install via Sileo (Rootless `iphoneos-arm64`)
+## Install the test package (rootless `iphoneos-arm64`)
 
-1. Open **Sileo** → **Sources** → tap **`+`** and add:
-   ```text
-   https://congphucpqn.github.io/ROLAutoIOS/
-   ```
-   Or open directly on your jailbroken iOS device: `sileo://source/https://congphucpqn.github.io/ROLAutoIOS/`
-2. Search for **`ROLAutoPlay Pro`** (`com.blue.rolautoplay`) and tap **Get** → **Queue** → **Confirm**.
+1. Download the `.deb` on your iPhone from [the ROLAutoIOS Test download page](https://congphucpqn.github.io/ROLAutoIOS/t/).
+2. In Files, share the package to **Sileo** and install **ROLAutoIOS Test** (`com.blue.rolautoplay`).
+3. Open **ROLAutoIOS** on the home screen for the bundled manager.
 
 ## Project Structure
 
