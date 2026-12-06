@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-REPO_URL="https://chungtvvn.github.io/ROLiOsAuto"
+REPO_URL="https://congphucpqn.github.io/ROLAutoIOS"
 REMOTE_URL="$(git -C "$REPO_ROOT" remote get-url origin)"
 
 DEB_PATH="${1:-}"
@@ -171,16 +171,12 @@ with open(deb_path, "rb") as df:
 deb_md5, deb_sha1, deb_sha256 = file_hashes(deb_bytes)
 deb_size = len(deb_bytes)
 
-# Ensure Icon and SileoDepiction are present in Packages entry
-extra_lines = []
-if "Icon" not in ctrl_fields:
-    extra_lines.append(f"Icon: {repo_url}/CydiaIcon.png")
-if "SileoDepiction" not in ctrl_fields:
-    extra_lines.append(f"SileoDepiction: {repo_url}/depictions/{pkg_id}.json")
+# Use this site's asset URLs even for packages built for another site.
+ctrl_fields["Icon"] = f"{repo_url}/CydiaIcon.png"
+ctrl_fields["SileoDepiction"] = f"{repo_url}/depictions/{pkg_id}.json"
 
 packages_entry = "\n".join(
-    [ctrl_raw]
-    + extra_lines
+    [f"{key}: {value}" for key, value in ctrl_fields.items()]
     + [
         f"Filename: ./debs/{deb_basename}",
         f"Size: {deb_size}",
