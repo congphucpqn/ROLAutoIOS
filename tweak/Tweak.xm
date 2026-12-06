@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
+#import <mach-o/nlist.h>
 #import <substrate.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
@@ -1632,13 +1633,8 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     // Mặc định: TẮT hoàn toàn mua Máu & Mana ở nhân vật cấp thấp (< Lv 220) để tiết kiệm tối đa Zen mua trang bị & biến map.
     // Chỉ giữ mua Máu/Mana nếu người dùng chủ động bật tay ở nhân vật cấp cao (>= Lv 220).
     BOOL defaultBuyMp = NO;
-    BOOL defaultBuyHp = NO;
     BOOL userExplicitBuyHp = [defaults boolForKey:@"ROL_BuyHpExplicit"];
-    BOOL savedBuyHp = [defaults objectForKey:@"ROL_BuyHp"] ? [defaults boolForKey:@"ROL_BuyHp"] : defaultBuyHp;
-    if (self.heroLevel < 220 && (!userExplicitBuyHp || self.farmerModeEnabled || self.combatMode == 2)) {
-        savedBuyHp = NO;
-    }
-    self.buyHp = savedBuyHp;
+    self.buyHp = [defaults boolForKey:@"ROL_BuyHp"];
     BOOL savedBuyMp = [defaults objectForKey:@"ROL_BuyMp"] ? [defaults boolForKey:@"ROL_BuyMp"] : defaultBuyMp;
     if (self.heroLevel < 220 && (self.farmerModeEnabled || self.combatMode == 2)) {
         savedBuyMp = NO;
@@ -1703,7 +1699,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
         s_lastKnownHeroClass = self.characterClass;
     }
     NSInteger savedHeroLvl = [defaults integerForKey:@"ROL_HeroLevel"];
-    if (savedHeroLvl >= 35 &&
+    if (!userExplicitBuyHp && savedHeroLvl >= 35 &&
         ([self.characterClass localizedCaseInsensitiveContainsString:@"Knight"] ||
          [self.characterClass localizedCaseInsensitiveContainsString:@"DK"])) {
         self.buyHp = YES;
@@ -2132,7 +2128,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
                 self.enableMuHelper = YES;
             } else {
                 self.combatMode = 2;
-                self.enableMuHelper = NO;
+                self.enableMuHelper = YES;
             }
         }
     }
@@ -2883,7 +2879,6 @@ static void hook_MuLoginClient_OnLogOut(void *client, uint64_t msgHeader, void *
 static volatile NSTimeInterval s_lastTouchActiveTime = 0;
 static volatile NSTimeInterval s_lastUserManualInteractionTime = 0;
 static volatile NSTimeInterval s_lastRealUserTouchTime = 0;
-static volatile bool s_isBotAutoPicking = false;
 static volatile bool s_isInjectingTouch = false;
 static volatile bool s_userManualJoyActive = false;
 static volatile NSTimeInterval s_lastUserManualJoyTime = 0;
@@ -4619,9 +4614,7 @@ static void (*GameBootstrap_MeleeAttackAction)(void *bootstrap) = NULL;
 static uint32_t s_meleeAttackParamCount = 0;
 static void (*MuLoginClient_SendItemMove)(void *client, int srcSlot, int dstSlot) = NULL;
 static void (*MuLoginClient_SendItemGet)(void *client, int itemKey) = NULL;
-static void (*orig_MuLoginClient_SendItemGet)(void *client, int itemKey, const void *method) = NULL;
 static bool (*GameBootstrap_SendPickup)(void *self, int itemKey) = NULL;
-static bool (*orig_GameBootstrap_SendPickup)(void *self, int itemKey, const void *method) = NULL;
 static size_t g_offset_invSlots = 0;
 static size_t g_offset_extInvLevel = 0;
 static int16_t (*MuItem_ExtractType)(void *packetBytes, int offset) = NULL;
@@ -7013,32 +7006,32 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     if (!cfg) return false;
     int lvl = (int)cfg.heroLevel;
     bool isDK = isHeroDarkKnightClass(cfg);
-    bool forcedDkHpChanged = false;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL userExplicitBuyHp = [defaults boolForKey:@"ROL_BuyHpExplicit"];
+    bool defaultDkHpChanged = false;
 
-    // BẮT BUỘC CHO MỌI NHÂN VẬT DK TỪ LEVEL 35 TRỞ LÊN (dù bật hay tắt Farmer):
-    // Luôn mua dự trữ ít nhất 50 bình Máu và tự động sử dụng khi máu tụt!
-    if (isDK && lvl >= 35) {
+    // Đây là mặc định cho DK chưa chọn tay, kể cả khi chưa bật Farmer.
+    if (!userExplicitBuyHp && isDK && lvl >= 35) {
         if (!cfg.buyHp) {
             cfg.buyHp = YES;
-            forcedDkHpChanged = true;
+            defaultDkHpChanged = true;
         }
         if (cfg.hpQuantity < 50) {
             cfg.hpQuantity = 50;
-            forcedDkHpChanged = true;
+            defaultDkHpChanged = true;
         }
-        if (forcedDkHpChanged) {
+        if (defaultDkHpChanged) {
             [cfg save];
-            ROL_Log(@"[ROLAuto SupplyTier] ❤️ DK Lv%d (>=35): Bắt buộc BẬT mua 50 bình Máu dự trữ (buyHp=YES, hpQty=%d)!", lvl, cfg.hpQuantity);
+            ROL_Log(@"[ROLAuto SupplyTier] DK Lv%d: áp dụng mặc định mua HP (%d bình).", lvl, cfg.hpQuantity);
             dispatch_async(dispatch_get_main_queue(), ^{
                 [[NSNotificationCenter defaultCenter] postNotificationName:@"ROLSyncControlPanel" object:nil];
             });
         }
     }
 
-    if (!isAutoSupplyFarmer(cfg)) return forcedDkHpChanged;
+    if (!isAutoSupplyFarmer(cfg)) return defaultDkHpChanged;
     int tier = getFarmerSupplyTierForLevel(lvl);
 
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSString *heroKey = (cfg.characterName.length > 0) ? cfg.characterName : @"default";
     NSString *tierPrefKey = isDK
         ? [NSString stringWithFormat:@"ROL_FarmerSupplyTierV5_DK_%@", heroKey]
@@ -7046,12 +7039,12 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     int lastAppliedTier = [defaults objectForKey:tierPrefKey] ? (int)[defaults integerForKey:tierPrefKey] : -1;
 
     if (!forceApply && lastAppliedTier == tier) {
-        return forcedDkHpChanged;
+        return defaultDkHpChanged;
     }
 
     // Elf cấp thấp (<220): tiết kiệm Zen, tắt HP/MP, mua Cung Tên (trần 26 bó để luôn chừa ô trống 2x3/2x4 trong túi 8x8!);
     // Dark Knight: < Lv35 dồn Zen mua 2 thanh Serpent Sword & giáp;
-    // từ Lv35 trở lên LUÔN BẬT mua 50 bình Máu dự trữ (kèm 10 bình Mana)!
+    // từ Lv35 mua 50 bình Máu theo mặc định (kèm 10 bình Mana).
     BOOL targetBuyHp = isDK ? (lvl >= 35) : NO;
     int targetHpQty = isDK ? 50 : 15;
     BOOL targetBuyMp = isDK ? (lvl >= 35) : NO;
@@ -7059,12 +7052,11 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     BOOL targetBuyArrows = isDK ? NO : YES;
     int targetArrowQty = isDK ? 0 : ((tier <= 1) ? 18 : ((tier == 2) ? 22 : 26));
 
-    bool changed = forcedDkHpChanged;
-    if (!isDK && lastAppliedTier < 0 && [defaults boolForKey:@"ROL_BuyHpExplicit"]) {
-        [defaults setBool:NO forKey:@"ROL_BuyHpExplicit"];
+    bool changed = defaultDkHpChanged;
+    if (!userExplicitBuyHp) {
+        if (cfg.buyHp != targetBuyHp) { cfg.buyHp = targetBuyHp; changed = true; }
+        if (cfg.hpQuantity != targetHpQty) { cfg.hpQuantity = targetHpQty; changed = true; }
     }
-    if (cfg.buyHp != targetBuyHp) { cfg.buyHp = targetBuyHp; changed = true; }
-    if (cfg.hpQuantity != targetHpQty) { cfg.hpQuantity = targetHpQty; changed = true; }
     if (cfg.buyMp != targetBuyMp) { cfg.buyMp = targetBuyMp; changed = true; }
     if (cfg.mpQuantity != targetMpQty) { cfg.mpQuantity = targetMpQty; changed = true; }
     if (cfg.buyArrows != targetBuyArrows) { cfg.buyArrows = targetBuyArrows; changed = true; }
@@ -8843,201 +8835,76 @@ static void hook_GameBootstrap_DoWarpLoad(void *self, int mapNumber, int tileX, 
 static void* (*orig_GameBootstrap_WarpLoad)(void *self, int mapNumber, int tileX, int tileY, const void *method) = NULL;
 static void* hook_GameBootstrap_WarpLoad(void *self, int mapNumber, int tileX, int tileY, const void *method);
 
-// Extra Game Methods for Smart Loot & Map Name & Cast
-static void* (*GameBootstrap_MapName)(int mapIdx) = NULL; // Static method in C# (no self)
-static void (*GameBootstrap_HelperTryLoot)(void *self) = NULL;
-static bool (*GameBootstrap_HelperDropPassesFilter)(void *self, void *item) = NULL;
-static bool (*orig_GameBootstrap_HelperDropPassesFilter)(void *self, void *item, const void *method) = NULL;
-static bool (*GameBootstrap_HelperWantsDrop)(void *self, int dropKey) = NULL;
-static bool (*orig_GameBootstrap_HelperWantsDrop)(void *self, int dropKey, const void *method) = NULL;
-static bool (*GameBootstrap_HelperUpkeepBuffs)(void *self) = NULL;
-static bool (*orig_GameBootstrap_HelperUpkeepBuffs)(void *self, const void *method) = NULL;
-static bool hook_GameBootstrap_HelperUpkeepBuffs(void *self, const void *method);
-static NSTimeInterval s_lastElfInfinityCastTime = 0;
+static void *(*GameBootstrap_MapName)(int mapIdx) = NULL;
 static void (*GameBootstrap_StopWalkForCast)(void *self) = NULL;
-static int getHeroCurrentMp(void *bootstrap);
-static int pickBestOwnedCombatSkill(void *bootstrap, int curMp, int *outSkillIdx, const char **outSkillName);
-static void invalidateOwnedSkillScan(void);
 
-static inline bool isSupportOrBuffSkillId(int sendId) {
-    return (sendId == 16 || sendId == 26 || sendId == 27 || sendId == 28 ||
-            sendId == 48 || sendId == 77 || sendId == 217 || sendId == 218 ||
-            sendId == 220 || sendId == 233 || sendId == 234);
+// Track gear and skill changes without changing the game's active skill slot.
+static NSTimeInterval s_nextFarmerHelperSkillCheck = 0;
+
+static void invalidateOwnedSkillScan(void) {
+    s_nextFarmerHelperSkillCheck = 0;
 }
 
-static void ensureBootstrapAttackSkillSelected(void *bootstrap, ROLSettings *cfg) {
-    if (!bootstrap || !cfg || !GameBootstrap_SelectSkillBySend) return;
-    // Khi đang cắm MU Helper tại chỗ (combatMode == 0): nhường quyền chuyển Skill <-> Đánh thường
-    // cho HelperRotateSkill gốc của game, tránh đè _selSkill qua lại -1 <-> 0 gây ngắt target!
-    if (cfg.combatMode == 0 && cfg.enableMuHelper && isHelperActive(bootstrap) && isHelperRunning(bootstrap)) {
-        return;
-    }
-    int curMp = getHeroCurrentMp(bootstrap);
-    // Không coi curMp == 0 là 9999 nữa -> tránh tự chọn lại skill rồi lại bỏ chọn liên tục 30+ lần/phút khi cạn mana!
-    if (curMp < 0) curMp = 0;
-    int bestAtk = pickBestOwnedCombatSkill(bootstrap, curMp, NULL, NULL);
-    if (bestAtk <= 0) return;
+static void syncFarmerHelperMainSkill(void *bootstrap, ROLSettings *cfg) {
+    if (!bootstrap || !s_inGameWorldActive || !cfg.isFarmer ||
+        (cfg.heroLevel > 0 && cfg.heroLevel < 20) ||
+        !g_offset_helperConfig || !g_off_hlp_skillBasicId || !GameBootstrap_SkillIndexOf) return;
 
-    int curSel = (g_offset_selSkill > 0) ? *(int32_t *)((uintptr_t)bootstrap + g_offset_selSkill) : -99;
-    bool selIsBuffSlot = false;
-    if (curSel >= 0 && GameBootstrap_SkillIndexOf) {
-        static const int kBuffIds[] = { 77, 220, 48, 26, 27, 28, 16 };
-        for (size_t i = 0; i < sizeof(kBuffIds) / sizeof(kBuffIds[0]); i++) {
-            int bIdx = -1;
-            @try { bIdx = GameBootstrap_SkillIndexOf(bootstrap, kBuffIds[i]); } @catch (id ex) {}
-            if (bIdx >= 0 && bIdx == curSel) {
-                selIsBuffSlot = true;
-                break;
-            }
-        }
-    }
-    if (curSel < 0 || selIsBuffSlot) {
-        static NSTimeInterval s_lastEnsureSkillSelectAt = 0;
-        NSTimeInterval nowSel = [NSDate timeIntervalSinceReferenceDate];
-        if (!selIsBuffSlot && (nowSel - s_lastEnsureSkillSelectAt < 2.2)) return;
-        s_lastEnsureSkillSelectAt = nowSel;
-        @try {
-            GameBootstrap_SelectSkillBySend(bootstrap, bestAtk);
-        } @catch (id ex) {}
-    }
-}
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now < s_nextFarmerHelperSkillCheck) return;
+    s_nextFarmerHelperSkillCheck = now + 0.75;
 
-static void sanitizeMuHelperSkillsAndLog(void *self, void *helperObj, ROLSettings *cfg) {
-    if (!self || !helperObj || (uintptr_t)helperObj < 0x100000000 || !cfg) return;
-    int curMp = getHeroCurrentMp(self);
-    if (curMp <= 0) curMp = 9999;
-    int bestAtk = pickBestOwnedCombatSkill(self, curMp, NULL, NULL);
+    void *helper = *(void **)((uintptr_t)bootstrap + g_offset_helperConfig);
+    if ((uintptr_t)helper < 0x100000000) return;
 
-    int32_t curBasic = (g_off_hlp_skillBasicId > 0) ? *(int32_t *)((uintptr_t)helperObj + g_off_hlp_skillBasicId) : -99;
-    bool basicOwnedAttack = (curBasic > 0 && curBasic != 65535 && !isSupportOrBuffSkillId(curBasic) &&
-                             GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, curBasic) >= 0);
-    if (g_off_hlp_skillBasicId > 0 && !basicOwnedAttack && bestAtk > 0) {
-        *(int32_t *)((uintptr_t)helperObj + g_off_hlp_skillBasicId) = bestAtk;
-        ROL_Log(@"[ROLAuto HelperCfg] 🔧 Sửa MuHelper.SkillBasicID: %d -> %d (tránh buff/lỗi không bắn skill!)", curBasic, bestAtk);
-        curBasic = bestAtk;
-    }
-
-    // Dọn SkillSecond1/SkillSecond2 nếu vô tình gắn skill buff (như Infinity 77 / Swell 48)
-    size_t secOffsets[2] = { g_off_hlp_skillSecond1, g_off_hlp_skillSecond2 };
-    size_t sidOff = (g_off_hlp_slotSkillId > 0) ? g_off_hlp_slotSkillId : 0x10;
-    for (int k = 0; k < 2; k++) {
-        if (secOffsets[k] == 0) continue;
-        void *slotObj = *(void **)((uintptr_t)helperObj + secOffsets[k]);
-        if (slotObj && (uintptr_t)slotObj > 0x100000000) {
-            int32_t secId = *(int32_t *)((uintptr_t)slotObj + sidOff);
-            if (isSupportOrBuffSkillId(secId)) {
-                *(int32_t *)((uintptr_t)slotObj + sidOff) = 0;
-                ROL_Log(@"[ROLAuto HelperCfg] 🔧 Gỡ buff skill (%d) khỏi SkillSecond%d!", secId, k + 1);
-            }
+    // The first two inventory slots are the equipped hands. The option bit
+    // distinguishes an equipped weapon skill from learned skills.
+    void *login = getLoginClient(bootstrap);
+    void *inventory = (login && g_offset_invSlots) ? *(void **)((uintptr_t)login + g_offset_invSlots) : NULL;
+    bool hasBowSkill = false;
+    bool hasMeleeSkill = false;
+    bool hasScepterSkill = false;
+    if ((uintptr_t)inventory >= 0x100000000 && *(uint32_t *)((uintptr_t)inventory + 0x18) >= 2) {
+        void **slots = (void **)((uintptr_t)inventory + 0x20);
+        for (int hand = 0; hand < 2; ++hand) {
+            void *item = slots[hand];
+            int16_t type = ((uintptr_t)item >= 0x100000000) ? getItemTypeFromByteObj(item) : -1;
+            if (type < 0 || !(((const uint8_t *)item)[0x21] & 0x80)) continue;
+            int category = type / 512;
+            if (category == 4 && !isQuiverItem(type, item)) hasBowSkill = true;
+            if (category >= 0 && category <= 3) hasMeleeSkill = true;
+            if (category == 2) hasScepterSkill = true;
         }
     }
 
-    if (g_off_hlp_buffExpireRecast > 0) {
-        int32_t recast = *(int32_t *)((uintptr_t)helperObj + g_off_hlp_buffExpireRecast);
-        if (recast < 0 || recast > 60) {
-            *(int32_t *)((uintptr_t)helperObj + g_off_hlp_buffExpireRecast) = 10;
+    int skill = 0;
+    if (hasBowSkill && GameBootstrap_SkillIndexOf(bootstrap, 24) >= 0) skill = 24;
+    if (!skill && hasScepterSkill && GameBootstrap_SkillIndexOf(bootstrap, 66) >= 0) skill = 66;
+    if (!skill && hasMeleeSkill) {
+        for (int candidate : { 56, 22, 23, 21, 20, 19 }) {
+            if (GameBootstrap_SkillIndexOf(bootstrap, candidate) < 0) continue;
+            skill = candidate;
+            break;
+        }
+    }
+    bool weaponSkill = skill > 0;
+    if (!skill) {
+        // Learned skills in descending base damage order.
+        for (int candidate : { 55, 43, 47 }) { // Fire Slash, Death Stab, Impale.
+            if (GameBootstrap_SkillIndexOf(bootstrap, candidate) < 0) continue;
+            skill = candidate;
+            break;
         }
     }
 
-    // Tự động gán BuffSkill vào MuHelperConfig nếu trống (để Helper tự duy trì Infinity Arrow / Buff Elf / Swell Life / Soul Barrier!)
-    if (g_off_hlp_buffSkill > 0 && GameBootstrap_SkillIndexOf) {
-        void *arr = *(void **)((uintptr_t)helperObj + g_off_hlp_buffSkill);
-        if (arr && (uintptr_t)arr > 0x100000000) {
-            uint32_t len = *(uint32_t *)((uintptr_t)arr + 0x18);
-            int32_t *slots = (int32_t *)((uintptr_t)arr + 0x20);
-            bool hasAnyBuff = false;
-            for (uint32_t i = 0; i < len && i < 6; i++) {
-                if (slots[i] > 0) { hasAnyBuff = true; break; }
-            }
-            if (!hasAnyBuff && len > 0) {
-                static const int kAutoBuffPriority[] = { 77, 220, 28, 27, 48, 16 };
-                uint32_t writeIdx = 0;
-                for (size_t b = 0; b < sizeof(kAutoBuffPriority) / sizeof(kAutoBuffPriority[0]) && writeIdx < len && writeIdx < 3; b++) {
-                    int bId = kAutoBuffPriority[b];
-                    int sIdx = -1;
-                    @try { sIdx = GameBootstrap_SkillIndexOf(self, bId); } @catch (id ex) {}
-                    if (sIdx >= 0) {
-                        slots[writeIdx++] = bId;
-                    }
-                }
-                if (writeIdx > 0 && g_off_hlp_buffOn > 0) {
-                    *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_buffOn) = 1;
-                }
-            }
-        }
-    }
-
-    int32_t b0 = 0, b1 = 0, b2 = 0;
-    if (g_off_hlp_buffSkill > 0) {
-        void *arr = *(void **)((uintptr_t)helperObj + g_off_hlp_buffSkill);
-        if (arr && (uintptr_t)arr > 0x100000000) {
-            uint32_t len = *(uint32_t *)((uintptr_t)arr + 0x18);
-            if (len > 0) b0 = ((int32_t *)((uintptr_t)arr + 0x20))[0];
-            if (len > 1) b1 = ((int32_t *)((uintptr_t)arr + 0x20))[1];
-            if (len > 2) b2 = ((int32_t *)((uintptr_t)arr + 0x20))[2];
-        }
-    }
-    uint8_t atkOn = (g_off_hlp_attackOn > 0) ? *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_attackOn) : 255;
-    uint8_t buffOn = (g_off_hlp_buffOn > 0) ? *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_buffOn) : 255;
-    int32_t recastVal = (g_off_hlp_buffExpireRecast > 0) ? *(int32_t *)((uintptr_t)helperObj + g_off_hlp_buffExpireRecast) : -1;
-
-    ensureBootstrapAttackSkillSelected(self, cfg);
-    int curSelAfter = (g_offset_selSkill > 0) ? *(int32_t *)((uintptr_t)self + g_offset_selSkill) : -99;
-
-    static int32_t s_prevBasic = -999, s_prevB0 = -999, s_prevSel = -999;
-    static uint8_t s_prevAtk = 255, s_prevBuff = 255;
-    if (curBasic != s_prevBasic || b0 != s_prevB0 || curSelAfter != s_prevSel || atkOn != s_prevAtk || buffOn != s_prevBuff) {
-        s_prevBasic = curBasic; s_prevB0 = b0; s_prevSel = curSelAfter; s_prevAtk = atkOn; s_prevBuff = buffOn;
-        ROL_Log(@"[ROLAuto HelperCfg] AtkOn=%u SkillBasic=%d _selSkill=%d bestAtk=%d | BuffOn=%u Recast=%d BuffSkill=[%d,%d,%d]",
-                atkOn, curBasic, curSelAfter, bestAtk, buffOn, recastVal, b0, b1, b2);
-    }
-}
-
-static bool hook_GameBootstrap_HelperUpkeepBuffs(void *self, const void *method) {
-    ROLSettings *cfg = [ROLSettings shared];
-    if (!cfg || !cfg.isBotRunning) {
-        return orig_GameBootstrap_HelperUpkeepBuffs ? orig_GameBootstrap_HelperUpkeepBuffs(self, method) : false;
-    }
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    static NSTimeInterval s_lastNativeUpkeepTrueTime = 0;
-
-    // Chặn tuyệt đối vòng lặp spam self-buff liên tục khi StartHelper bị reset bởi SpotLoot hoặc Server không sync timer buff!
-    if (s_lastNativeUpkeepTrueTime > 0 && (now - s_lastNativeUpkeepTrueTime < 2.5)) {
-        return false;
-    }
-
-    if (self && g_offset_helperConfig > 0 && g_off_hlp_buffSkill > 0) {
-        void *helperObj = *(void **)((uintptr_t)self + g_offset_helperConfig);
-        if (helperObj && (uintptr_t)helperObj > 0x100000000) {
-            void *arr = *(void **)((uintptr_t)helperObj + g_off_hlp_buffSkill);
-            if (arr && (uintptr_t)arr > 0x100000000) {
-                uint32_t len = *(uint32_t *)((uintptr_t)arr + 0x18);
-                bool has77 = false, hasOtherBuff = false;
-                for (uint32_t i = 0; i < len && i < 6; i++) {
-                    int32_t bid = ((int32_t *)((uintptr_t)arr + 0x20))[i];
-                    if (bid == 77 || bid == 220) has77 = true;
-                    else if (bid > 0) hasOtherBuff = true;
-                }
-                // Infinity Arrow (77) kéo dài 600s -> không để HelperUpkeepBuffs bắn lại liên tục mỗi lần StartHelper restart
-                if (has77 && !hasOtherBuff && s_lastElfInfinityCastTime > 0 && (now - s_lastElfInfinityCastTime < 210.0)) {
-                    return false;
-                }
-            }
-        }
-    }
-
-    bool res = orig_GameBootstrap_HelperUpkeepBuffs ? orig_GameBootstrap_HelperUpkeepBuffs(self, method) : false;
-    if (res) {
-        s_lastNativeUpkeepTrueTime = now;
-        if (isHeroUsingBow(self)) s_lastElfInfinityCastTime = now;
-        static NSTimeInterval s_lastNativeBuffLog = 0;
-        if (now - s_lastNativeBuffLog >= 15.0) {
-            s_lastNativeBuffLog = now;
-            ROL_Log(@"[ROLAuto NativeBuff] ✨ MU Helper vừa thực thi HelperUpkeepBuffs -> tiếp tục rotation skill tấn công!");
-        }
-        ensureBootstrapAttackSkillSelected(self, [ROLSettings shared]);
-    }
-    return res;
+    int32_t *mainSkill = (int32_t *)((uintptr_t)helper + g_off_hlp_skillBasicId);
+    if (*mainSkill == skill) return;
+    // Keep a valid user selection if none of the prioritized skills are available.
+    if (!skill && (*mainSkill <= 0 || *mainSkill == 65535 ||
+                   GameBootstrap_SkillIndexOf(bootstrap, *mainSkill) >= 0)) return;
+    ROL_Log(@"[ROL MU Helper] Main skill %d -> %d (%@)", *mainSkill, skill,
+            weaponSkill ? @"vũ khí" : (skill ? @"đã học" : @"đánh thường"));
+    *mainSkill = skill;
 }
 
 // ==============================================================================
@@ -11743,788 +11610,6 @@ static void hook_GameBootstrap_ApplyHeroClassChange(void *self, int clientClass)
     promoteHeroClassEvolvedFromCurrent([ROLSettings shared]);
 }
 
-// Kiểm tra vật phẩm rơi dưới đất theo cấu hình chi tiết của người dùng
-// CHẾ ĐỘ LỌC ĐỒ QUÝ HIẾM CAO CẤP: CHỈ NHẶT NGỌC, ĐỒ EXC, ĐỒ THẦN, 380, CÁNH, PET, HỘP KUNDUN, ZEN
-// CHẶN TUYỆT ĐỐI TOÀN BỘ ĐỒ TRẮNG/XANH RÁC, BÌNH THUỐC, TÊN RÁC TRÁNH ĐẦY RƯƠNG
-static bool shouldLootItem(void *item) {
-    if (!item || (uintptr_t)item < 0x100000000) return false;
-    ROLSettings *cfg = [ROLSettings shared];
-    if (cfg.lootMode == 2) return false; // Chế độ Tắt Nhặt: Bỏ qua toàn bộ
-    
-    // 1. KIỂM TRA TYPE & CATEGORY TRƯỚC (CHẶN LỖI NHẬN NHẦM "Golden Crossbow" / "Gold Armor" LÀ TIỀN ZEN!)
-    int16_t type = *(int16_t *)((uintptr_t)item + 0x10);
-    NSString *dispName = getItemDisplayName(item);
-    NSString *lowerName = dispName ? [dispName lowercaseString] : @"";
-    
-    // NẾU LÀ TIỀN ZEN THẬT SỰ (type == 7183 / cat 14 sub 15, HOẶC type < 0 mà tên chính xác là "zen" / "zen (...)" / "zen "):
-    // TUYỆT ĐỐI KHÔNG dùng containsString:@"gold" vì sẽ nhặt nhầm trang bị trắng tên "Golden Crossbow", "Gold Helm", "Gold Armor"!
-    if (type == 7183 || (type >= 0 && (type / 512 == 14) && (type % 512 == 15))) {
-        return cfg.lootZen;
-    }
-    if (type < 0) {
-        if ([lowerName isEqualToString:@"zen"] || [lowerName hasPrefix:@"zen "] || [lowerName hasPrefix:@"zen("]) {
-            return cfg.lootZen;
-        }
-        return false;
-    }
-    int cat = type / 512;
-    int sub = type % 512;
-    
-    // Lấy thông tin thuộc tính trang bị CHÍNH XÁC qua IL2CPP getters (KHÔNG đọc raw offset +0x16/+0x18 tránh nhận nhầm đồ trắng!)
-    uint8_t option1 = *(uint8_t *)((uintptr_t)item + 0x14);
-    uint8_t extOption = *(uint8_t *)((uintptr_t)item + 0x15);
-    
-    uint8_t excFlags = (MuItem_GetExcellentFlags ? MuItem_GetExcellentFlags(item) : (option1 & 0x3F));
-    bool isAncient = (MuItem_GetIsAncient ? MuItem_GetIsAncient(item) : ((extOption & 0x0F) != 0));
-    bool isExcOrAncient = (excFlags != 0 || isAncient);
-
-    // ==============================================================================
-    // 0.A VẬT PHẨM ĐẶC BIỆT CHỨA "REALM" HOẶC "STAR" -> TẤT CẢ NHÂN VẬT ĐỀU NHẶT!
-    // ==============================================================================
-    if (isRealmOrStarItemName(dispName, type)) {
-        return true;
-    }
-
-    // ==============================================================================
-    // 0.B NGỌC KỸ NĂNG CHƯA HỌC & VŨ KHÍ +SKILL MẠNH HƠN THEO HỆ NHÂN VẬT
-    // - Orb (cat == 12): CHỈ nhặt khi đúng hệ nhân vật VÀ nhân vật CHƯA HỌC kỹ năng đó (và chưa có sẵn trong túi)!
-    // - Vũ khí +Skill (Elf Nỏ >= Light Crossbow, DK Kiếm 1H >= Double/Lighting): CHỈ nhặt khi mạnh hơn đồ hiện có!
-    // ==============================================================================
-    uint8_t lvlByteDrop = *(uint8_t *)((uintptr_t)item + 0x12);
-    int dropLvlVal = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlByteDrop >> 3) & 0x0F));
-    bool dropHasSkill = (MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(item) : ((lvlByteDrop & 0x80) != 0));
-    bool dropHasLuck = (MuItem_GetHasLuckOption ? MuItem_GetHasLuckOption(item) : ((lvlByteDrop & 0x04) != 0));
-    int dropOpt3 = (MuItem_GetOption3 ? MuItem_GetOption3(item) : (lvlByteDrop & 0x03));
-    if (isClassWantedLootItemEx(cat, sub, dropLvlVal, excFlags, dropHasLuck, dropOpt3, isAncient, dropHasSkill, dispName, cfg, -1)) {
-        return true;
-    }
-    
-    // ==============================================================================
-    // 0. KHÓA CHẶN 100% SÁCH PHÉP (SCROLLS - CAT 15) VÀ NGỌC KỸ NĂNG (ORBS - CAT 12)
-    // CẤM TUYỆT ĐỐI KHÔNG NHẶT BẤT KỲ CUỘN SÁCH HOẶC NGỌC SKILL NÀO LÀM CHẬT TÚI!
-    // (Áp dụng ưu tiên tối cao trước mọi bộ lọc khác!)
-    // ==============================================================================
-    if (cat == 15) {
-        return false; // Chặn toàn bộ Category 15 (Scroll of Evil Spirit, Scroll of Hellfire, v.v.)
-    }
-    if (cat == 12) {
-        // Trong Cat 12: CHỈ cho phép Jewel of Chaos (sub 15), Loch's Feather (sub 14), Crest of Monarch (sub 30), và Cánh (Wings: 0..6, 36..43, 49..53)
-        // Tất cả các sub còn lại (sub 7..13, 16..24...) đều là ORB KỸ NĂNG -> CHẶN 100%!
-        bool isWingOrChaosFeatherCrest = (sub == 15 || sub == 14 || sub == 30 ||
-                                         (sub >= 0 && sub <= 6) ||
-                                         (sub >= 36 && sub <= 43) ||
-                                         (sub >= 49 && sub <= 53));
-        if (!isWingOrChaosFeatherCrest) {
-            return false; // Chặn toàn bộ Orb kỹ năng trong Cat 12
-        }
-    }
-    if (lowerName.length > 0) {
-        bool isScrollOfEmperorName = ([lowerName containsString:@"emperor"] || [lowerName containsString:@"đế vương"]);
-        if (!isScrollOfEmperorName) {
-            if ([lowerName containsString:@"scroll"] || [lowerName containsString:@"cuộn sách"] ||
-                [lowerName containsString:@"sách phép"] || [lowerName containsString:@"bí kíp"] ||
-                [lowerName containsString:@"orb of"] || [lowerName hasPrefix:@"orb "] || [lowerName containsString:@" orb"] ||
-                [lowerName containsString:@"ngọc kỹ năng"]) {
-                return false;
-            }
-        }
-    }
-
-    // ==============================================================================
-    // 0.0 TRANG BỊ (CAT <= 11: VŨ KHÍ, KHIÊN, GIÁP, MŨ, QUẦN, TAY, CHÂN)
-    // - ĐỒ HOÀN HẢO (EXC), ĐỒ THẦN (ANCIENT), ĐỒ 380: LUÔN NHẶT (TIER 3)
-    // - NHÂN VẬT FARM (isFarmer): CHỈ NHẶT ĐỒ QUÝ (EXC/ANCIENT/380), CHẶN 100% ĐỒ THƯỜNG/TRẮNG/+3 OP!
-    // ==============================================================================
-    if (cat <= 11) {
-        bool isItem380 = (*(uint8_t *)((uintptr_t)item + 0x16) != 0);
-        if (excFlags != 0 && cfg.lootExcellent) return true;
-        if (isAncient && cfg.lootAncient) return true;
-        if (isItem380 && (cfg.lootExcellent || cfg.lootAncient)) return true;
-        if (cfg.isFarmer) return false;
-
-        uint8_t lvlByte = *(uint8_t *)((uintptr_t)item + 0x12);
-        int itemLevel = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlByte >> 3) & 0x0F));
-        int itemOpt = (MuItem_GetOption3 ? MuItem_GetOption3(item) : ((lvlByte & 0x03) + (((option1 & 0x40) != 0) ? 4 : 0)));
-
-        bool nameHasPlus3 = false;
-        bool nameHasOpt = false;
-        if (lowerName.length > 0) {
-            for (int pl = 3; pl <= 15; pl++) {
-                NSString *pStr = [NSString stringWithFormat:@"+%d", pl];
-                if ([lowerName containsString:pStr]) {
-                    nameHasPlus3 = true;
-                    break;
-                }
-            }
-            if ([lowerName containsString:@"opt"] || [lowerName containsString:@"option"] ||
-                [lowerName containsString:@"tính năng"]) {
-                nameHasOpt = true;
-            }
-        }
-
-        // Bắt buộc cấp >= +3 VÀ có +option (itemOpt > 0)
-        bool isLevel3WithOption = (itemLevel >= 3 && itemOpt > 0) ||
-                                  (nameHasPlus3 && (itemOpt > 0 || nameHasOpt));
-
-        if (isLevel3WithOption && cfg.lootLevel3LuckOpt) {
-            return true;
-        }
-
-        return false; // CHẶN 100% ĐỒ TRẮNG / < +3 / KHÔNG CÓ +OPTION
-    }
-
-    // ==============================================================================
-    // 0.1 THÚ NUÔI & THÚ CƯỠI (PETS & MOUNTS):
-    // FARMER CHỈ NHẶT THÚ QUÝ HIẾM (CHIẾN MÃ, QUẠ TINH, SÓI FENRIR, PET CASH SHOP).
-    // CẤM TUYỆT ĐỐI ANGEL, DINORANT (VÀ DƠI/UNIRIA ĐỐI VỚI FARMER)!
-    // ==============================================================================
-    if (cat == 13) {
-        if (sub == 0 || sub == 3) {
-            return false; // CẤM NHẶT: 0=Angel, 3=Dinorant
-        }
-        if (sub == 1) { // Dơi Quỷ (Satan / Imp)
-            if (cfg.isFarmer) return false;
-            int satanCount = countCurrentSatans(NULL);
-            return (satanCount < 5);
-        }
-        if (sub == 2) { // Sừng Uniria (Horn of Uniria)
-            if (cfg.isFarmer) return false;
-            int hornCount = countCurrentHorns(NULL);
-            return (hornCount < 5);
-        }
-        // Thú quý hiếm cao cấp: Chiến mã DL (sub 31), Quạ tinh DL (sub 30), Sói tinh Fenrir (sub 37), Panda/Skeleton/Demon cash shop (sub >= 64 && sub <= 70)
-        if (sub == 30 || sub == 31 || sub == 37 || (sub >= 64 && sub <= 70)) {
-            return true;
-        }
-    }
-    if (cat == 13 && lowerName.length > 0) {
-        // CẤM TUYỆT ĐỐI CÁC TỪ KHÓA THIÊN THẦN, ANGEL, DINORANT
-        if ([lowerName containsString:@"guardian angel"] || [lowerName containsString:@"thiên thần"] || 
-            [lowerName containsString:@"angel"] || [lowerName containsString:@"dinorant"]) {
-            return false;
-        }
-        if ([lowerName isEqualToString:@"imp"] || [lowerName containsString:@" satan"] || [lowerName containsString:@"satan "] ||
-            [lowerName containsString:@"dơi quỷ"] || [lowerName containsString:@"quỷ satan"] || 
-            [lowerName containsString:@"tiểu quỷ"]) {
-            if (cfg.isFarmer) return false;
-            return (countCurrentSatans(NULL) < 5);
-        }
-        if ([lowerName containsString:@"horn of uniria"] || [lowerName containsString:@"uniria"] ||
-            [lowerName containsString:@"sừng uniria"]) {
-            if (cfg.isFarmer) return false;
-            return (countCurrentHorns(NULL) < 5);
-        }
-        if ([lowerName containsString:@"dark horse"] || [lowerName containsString:@"chiến mã"] ||
-            [lowerName containsString:@"dark raven"] || [lowerName containsString:@"quạ tinh"] ||
-            [lowerName containsString:@"fenrir"] || [lowerName containsString:@"sói tinh"] ||
-            [lowerName containsString:@"panda"] || [lowerName containsString:@"gấu trúc"] ||
-            [lowerName containsString:@"skeleton"] || [lowerName containsString:@"demon"]) {
-            return true;
-        }
-    }
-    
-    // ==============================================================================
-    // 0.2 TIỀN ZEN (Money: cat 14, sub 15 -> type 7183) - Mặc định BẬT
-    // ==============================================================================
-    if (cat == 14 && sub == 15) {
-        return cfg.lootZen;
-    }
-    
-    // ==============================================================================
-    // 0.3 MŨI TÊN / BÓ NỎ (Quiver items) - CHẶN 100%
-    // ==============================================================================
-    if (isQuiverItem(type, NULL)) {
-        return false;
-    }
-    
-    // ==============================================================================
-    // 0.4 ĐỒ NHIỆM VỤ 150 VÀ 220 (CHUYỂN CLASS 1->2 & NHIỆM VỤ COMBO MARLON)
-    // Khi đạt Level >= 150 và chưa chuyển Class 2: Tự động nhặt ĐÚNG 1 Cuốn Sách Đế Vương
-    // và ĐÚNG 1 món nhiệm vụ của Class (Tear of Elf / Broken Sword / Soul of Wizard)
-    // Tuyệt đối không nhặt thừa hoặc nhặt đồ của class khác tránh chật rương!
-    // ==============================================================================
-    bool isScrollOfEmperor = (cat == 14 && sub == 23) ||
-                             (lowerName.length > 0 && ([lowerName containsString:@"emperor"] || [lowerName containsString:@"đế vương"]));
-    bool isElfTear = (cat == 14 && sub == 25) ||
-                     (lowerName.length > 0 && ([lowerName containsString:@"tear of"] || [lowerName containsString:@"nước mắt"]));
-    bool isBrokenSword = (cat == 14 && sub == 24) ||
-                         (lowerName.length > 0 && ([lowerName containsString:@"broken sword"] || [lowerName containsString:@"thanh gươm"]));
-    bool isWizardSoul = (cat == 14 && sub == 26) ||
-                        (lowerName.length > 0 && ([lowerName containsString:@"soul of wizard"] || [lowerName containsString:@"linh hồn phù"]));
-
-    if (cfg.heroLevel >= 140 && !isHeroClassEvolved(s_lastKnownHeroClass)) {
-        // Nhặt Cuốn Sách Đế Vương (Scroll of the Emperor - cat 14, sub 23): chỉ nhặt nếu chưa có
-        if (isScrollOfEmperor) {
-            bool hasScroll = heroHasInventoryItem(14, 23);
-            if (!hasScroll) {
-                ROL_Log(@"[ROLAuto Loot] 📜 Phát hiện Cuốn Sách Đế Vương (Scroll of the Emperor)! Tiến hành nhặt để làm nhiệm vụ 150!");
-                return true;
-            }
-            return false; // Đã có trong túi, không nhặt thêm
-        }
-
-        // Nhặt món nhiệm vụ Class (Tear of Elf / Broken Sword / Soul of Wizard): chỉ nhặt nếu chưa có
-        NSString *hClass = s_lastKnownHeroClass ? [s_lastKnownHeroClass lowercaseString] : @"";
-        if ([hClass containsString:@"elf"] || [hClass containsString:@"tiên"]) {
-            if (isElfTear) {
-                bool hasTear = heroHasInventoryItem(14, 25);
-                if (!hasTear) {
-                    ROL_Log(@"[ROLAuto Loot] 💧 Phát hiện Nước Mắt Tiên Nữ (Tear of Elf)! Tiến hành nhặt để làm nhiệm vụ 150!");
-                    return true;
-                }
-                return false;
-            }
-        } else if ([hClass containsString:@"knight"] || [hClass containsString:@"chiến"]) {
-            if (isBrokenSword) {
-                bool hasSword = heroHasInventoryItem(14, 24);
-                if (!hasSword) {
-                    ROL_Log(@"[ROLAuto Loot] ⚔️ Phát hiện Thanh Gươm Gãy (Broken Sword)! Tiến hành nhặt để làm nhiệm vụ 150!");
-                    return true;
-                }
-                return false;
-            }
-        } else if ([hClass containsString:@"wizard"] || [hClass containsString:@"pháp"]) {
-            if (isWizardSoul) {
-                bool hasSoul = heroHasInventoryItem(14, 26);
-                if (!hasSoul) {
-                    ROL_Log(@"[ROLAuto Loot] 🔮 Phát hiện Linh Hồn Phù Thủy (Soul of Wizard)! Tiến hành nhặt để làm nhiệm vụ 150!");
-                    return true;
-                }
-                return false;
-            }
-        }
-    }
-
-    bool isClassQuestItem = false;
-    if (cat == 14 && ((sub >= 23 && sub <= 26) || (sub >= 65 && sub <= 68))) {
-        isClassQuestItem = true;
-    }
-    if ((cat == 13 && sub == 10) || (cat == 14 && (sub == 27 || sub == 28))) {
-        isClassQuestItem = true;
-    }
-    if (!isClassQuestItem && (isScrollOfEmperor || isElfTear || isBrokenSword || isWizardSoul)) {
-        isClassQuestItem = true;
-    }
-    if (!isClassQuestItem && lowerName.length > 0) {
-        if ([lowerName containsString:@"ring of glory"] || [lowerName containsString:@"nhẫn vinh quang"] || [lowerName containsString:@"vinh quang"] ||
-            [lowerName containsString:@"dark stone"] || [lowerName containsString:@"đá ma thuật"] || [lowerName containsString:@"ma thuật"]) {
-            isClassQuestItem = true;
-        }
-    }
-    if (isClassQuestItem) {
-        if (cfg.lootQuest) return true;
-        return false;
-    }
-    
-    // ==============================================================================
-    // 0.5 SỰ KIỆN BLOOD CASTLE, DEVIL SQUARE, ILLUSION & RÁC SỰ KIỆN -> CHẶN TUYỆT ĐỐI 100%!
-    // (KHÔNG BAO GIỜ CHO PHÉP NHẶT DÙ ĐANG BẬT lootQuest LÀM NHIỆM VỤ 150!)
-    // ==============================================================================
-    bool isBoxOfKundunItem = (lowerName.length > 0 &&
-                              ([lowerName containsString:@"box of kundun"] || [lowerName containsString:@"hộp kundun"]) &&
-                              ![lowerName containsString:@"symbol"] && ![lowerName containsString:@"ký hiệu"] && ![lowerName containsString:@"biểu tượng"]);
-    bool isBloodOrDevilEventItem = (cat == 13 && ((sub >= 16 && sub <= 19) || sub == 29 || (sub >= 49 && sub <= 51))) ||
-                                   (cat == 14 && ((sub >= 17 && sub <= 21) || sub == 28 || sub == 29 ||
-                                                  (sub >= 32 && sub <= 34) || (sub >= 45 && sub <= 64) ||
-                                                  (sub >= 85 && sub <= 120) || sub == 12));
-    if (!isBloodOrDevilEventItem && !isBoxOfKundunItem && lowerName.length > 0) {
-        if ([lowerName containsString:@"blood bone"] || [lowerName containsString:@"xương máu"] ||
-            [lowerName containsString:@"archangel"] || [lowerName containsString:@"thiên sứ"] ||
-            [lowerName containsString:@"invisibility cloak"] || [lowerName containsString:@"áo tàng hình"] ||
-            [lowerName containsString:@"devil"] || [lowerName containsString:@"mắt quỷ"] ||
-            [lowerName containsString:@"chìa khóa quỷ"] || [lowerName containsString:@"chìa khoá quỷ"] ||
-            [lowerName containsString:@"vé quỷ"] || [lowerName containsString:@"thư mời"] ||
-            [lowerName containsString:@"huyết lâu"] || [lowerName containsString:@"huyết lầu"] ||
-            [lowerName containsString:@"quảng trường quỷ"] || [lowerName containsString:@"illusion"] ||
-            [lowerName containsString:@"lost map"] || [lowerName containsString:@"kalima"] ||
-            [lowerName containsString:@"symbol of kundun"] || [lowerName containsString:@"ký hiệu kundun"] ||
-            [lowerName containsString:@"biểu tượng kundun"] || [lowerName containsString:@"guardsman"] ||
-            [lowerName containsString:@"rena"] || [lowerName containsString:@"firecracker"] ||
-            [lowerName containsString:@"pháo hoa"] || [lowerName containsString:@"cherry blossom"] ||
-            [lowerName containsString:@"hoa anh đào"] || [lowerName containsString:@"lucky coin"] ||
-            [lowerName containsString:@"heart of love"] || [lowerName containsString:@"trái tim"] ||
-            [lowerName containsString:@"gold medal"] || [lowerName containsString:@"silver medal"] ||
-            [lowerName containsString:@"huy chương"] || [lowerName containsString:@"box of luck"] ||
-            [lowerName containsString:@"box of heaven"] ||
-            [lowerName containsString:@"remedy of love"] || [lowerName containsString:@"chocolate box"] ||
-            [lowerName containsString:@"pumpkin"]) {
-            isBloodOrDevilEventItem = true;
-        }
-    }
-    if (isBloodOrDevilEventItem) {
-        return false; // Chặn 100% Blood/Devil/Event rác kể cả khi đang làm Q150!
-    }
-
-    // ==============================================================================
-    // 1. NHẪN & DÂY CHUYỀN (RINGS & PENDANTS - CAT 13)
-    // CHỈ NHẶT HOÀN HẢO (EXC) HOẶC THẦN (ANCIENT) ĐỐI VỚI FARMER!
-    // ==============================================================================
-    bool isRingOrPendant = (cat == 13 && (sub == 8 || sub == 9 || sub == 10 || sub == 12 || sub == 13 || 
-                                          (sub >= 20 && sub <= 28) || sub == 38 || sub == 39)) ||
-                           (cat == 13 && lowerName.length > 0 && ([lowerName containsString:@"ring"] || [lowerName containsString:@"nhẫn"] ||
-                                                     [lowerName containsString:@"pendant"] || [lowerName containsString:@"dây chuyền"]));
-    if (isRingOrPendant) {
-        if (sub == 20 || sub == 10) {
-            return false;
-        }
-        if (lowerName.length > 0 && ([lowerName containsString:@"wizard's ring"] || [lowerName containsString:@"wizard ring"] ||
-                                     [lowerName containsString:@"nhẫn phù thủy"] || [lowerName containsString:@"transformation"] ||
-                                     [lowerName containsString:@"biến hình"])) {
-            return false;
-        }
-
-        if (excFlags != 0 && cfg.lootExcellent) {
-            return true; // Nhẫn/Dây chuyền Hoàn Hảo (Exc)
-        }
-        if (isAncient && cfg.lootAncient) {
-            return true; // Nhẫn/Dây chuyền Thần (Ancient)
-        }
-        uint8_t lvlByte = *(uint8_t *)((uintptr_t)item + 0x12);
-        int itemOpt = (MuItem_GetOption3 ? MuItem_GetOption3(item) : ((lvlByte & 0x03) + (((option1 & 0x40) != 0) ? 4 : 0)));
-        bool nameHasOpt = (lowerName.length > 0 && ([lowerName containsString:@"opt"] || [lowerName containsString:@"option"] ||
-                                                    [lowerName containsString:@"rec"] || [lowerName containsString:@"tính năng"]));
-        // Ring / Pendant +3% opt (max) luôn nhặt để gom về nhân vật nhận (kể cả Farmer)!
-        if (itemOpt >= 3 && (cfg.lootJewels || cfg.lootExcellent || cfg.lootLevel3LuckOpt || cfg.isFarmer)) {
-            return true;
-        }
-        if (cfg.isFarmer) {
-            return false; // Farmer không nhặt Nhẫn/Dây chuyền thường opt thấp (< +3% opt)
-        }
-        if ((itemOpt > 0 || nameHasOpt) && cfg.lootLevel3LuckOpt) {
-            return true;
-        }
-        return false;
-    }
-
-    // ==============================================================================
-    // 2. NGỌC (JEWELS) & ĐỒ QUÝ HIẾM (FEATHER/CREST/WINGS/BOX OF KUNDUN)
-    // ==============================================================================
-    if (cfg.lootJewels) {
-        // Cat 12: Cánh, Jewel of Chaos (sub 15), Loch's Feather (sub 14), Crest of Monarch (sub 30), Packed Soul (sub 31)
-        if (cat == 12) {
-            if (sub == 15 || sub == 14 || sub == 30 || sub == 31) return true;
-            if ((sub >= 0 && sub <= 6) || (sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53)) return true; // Cánh
-        }
-        // Cat 13: Loch's Feather / Crest (sub 14), Áo choàng chúa tể (sub 30), Linh hồn chiến mã (sub 31), Sói tinh Fenrir (sub 37), Pet Cash Shop (64..70)
-        if (cat == 13 && !isRingOrPendant) {
-            if (sub == 14 || sub == 30 || sub == 31 || sub == 35 || sub == 37 || (sub >= 64 && sub <= 70)) {
-                return true;
-            }
-        }
-        // Cat 14: Ngọc các loại & Box of Kundun (+1..+5 là lvl >= 8 trong sub 11, loại trừ Box of Luck/Heart/Medal)
-        if (cat == 14) {
-            if (sub == 13 || sub == 14 || sub == 16 || sub == 22 || sub == 31 || sub == 41 || sub == 42 || sub == 43 || sub == 44) {
-                return true; // Bless, Soul, Life, Creation, Guardian, Gemstone, Harmony, Low/High Refining
-            }
-            if (sub == 11) {
-                uint8_t lvlByte11 = *(uint8_t *)((uintptr_t)item + 0x12);
-                int itemLvl11 = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlByte11 >> 3) & 0x0F));
-                if (isBoxOfKundunItem || itemLvl11 >= 8) {
-                    return true; // Chỉ nhặt Box of Kundun (+1..+5), không nhặt Box of Luck / Firecracker / Medal!
-                }
-                return false;
-            }
-        }
-        
-        // Nhận diện chuẩn xác theo tên hiển thị
-        if (lowerName.length > 0) {
-            if ([lowerName containsString:@"jewel of"] || 
-                [lowerName containsString:@"ngọc ước nguyện"] || [lowerName containsString:@"ngọc tâm hồn"] ||
-                [lowerName containsString:@"ngọc hỗn nguyên"] || [lowerName containsString:@"ngọc sinh mệnh"] ||
-                [lowerName containsString:@"ngọc sáng tạo"] || [lowerName containsString:@"ngọc tạo hóa"] ||
-                [lowerName containsString:@"ngọc hộ mệnh"] || 
-                [lowerName containsString:@"jewel of bless"] || [lowerName containsString:@"jewel of soul"] ||
-                [lowerName containsString:@"jewel of chaos"] || [lowerName containsString:@"jewel of life"] ||
-                [lowerName containsString:@"jewel of creation"] || [lowerName containsString:@"jewel of harmony"] ||
-                [lowerName containsString:@"jewel of guardian"] || [lowerName containsString:@"gemstone"] || 
-                [lowerName containsString:@"refining stone"] || isBoxOfKundunItem ||
-                [lowerName containsString:@"loch's feather"] || [lowerName containsString:@"lông vũ"] || 
-                [lowerName containsString:@"crest of monarch"] || [lowerName containsString:@"huy hiệu hoàng tộc"]) {
-                return true;
-            }
-        }
-    }
-
-    // ==============================================================================
-    // 3. ĐỒ HOÀN HẢO (EXCELLENT) HOẶC ĐỒ THẦN (ANCIENT)
-    // ==============================================================================
-    if (excFlags != 0 && cfg.lootExcellent) return true;
-    if (isAncient && cfg.lootAncient) return true;
-
-    // ==============================================================================
-    // 4. TỪ KHÓA TỰ ĐẶT (CHỈ ÁP DỤNG KHI KHÔNG PHẢI FARMER THUẦN ĐỒ QUÝ & NGỌC)
-    // ==============================================================================
-    if (!cfg.isFarmer && cfg.lootCustomKeywords && cfg.lootCustomKeywords.length > 0 && lowerName.length > 0) {
-        // CẤM TUYỆT ĐỐI custom keywords cho phép trang bị thường / trắng / không Exc / không Ancient:
-        if (cat <= 11 && !isExcOrAncient) return false;
-        // CẤM TUYỆT ĐỐI custom keywords cho phép nhẫn / dây chuyền trắng:
-        if (isRingOrPendant && !isExcOrAncient) return false;
-        // CẤM TUYỆT ĐỐI đồ không bán được / không vứt được:
-        if (cat == 13 && (sub == 20 || sub == 10)) return false;
-        if (isClassQuestItem) return false;
-        // CẤM TUYỆT ĐỐI sách phép (cat 15) và ngọc kỹ năng (cat 12 trừ Chaos, Feather, Crest, Wings):
-        if (cat == 15) return false;
-        if (cat == 12 && !(sub == 15 || sub == 14 || sub == 30 || (sub >= 0 && sub <= 6) || (sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53))) return false;
-
-        NSArray *keywords = [cfg.lootCustomKeywords componentsSeparatedByString:@","];
-        for (NSString *kw in keywords) {
-            NSString *trimmed = [[kw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
-            if (trimmed.length > 0 && [lowerName containsString:trimmed]) {
-                if ([lowerName containsString:@"scroll"] || [lowerName containsString:@"orb"] ||
-                    [lowerName containsString:@"cuộn"] || [lowerName containsString:@"sách"]) {
-                    return false;
-                }
-                return true;
-            }
-        }
-    }
-
-    // Toàn bộ vật phẩm rác còn lại: CHẶN TUYỆT ĐỐI!
-    return false;
-}
-
-static bool isValuableItemOrJewelOrZen(void *item) {
-    return shouldLootItem(item);
-}
-
-static int getItemLootTier(void *item, bool isMoney, NSString **outTierLabel) {
-    if (isMoney) {
-        if (outTierLabel) *outTierLabel = @"Zen";
-        return 0; // Tier 0: Zen
-    }
-    if (!item || (uintptr_t)item < 0x100000000) {
-        if (outTierLabel) *outTierLabel = @"Vật phẩm";
-        return -1;
-    }
-    
-    int16_t type = *(int16_t *)((uintptr_t)item + 0x10);
-    NSString *dispName = getItemDisplayName(item);
-    NSString *lowerName = dispName ? [dispName lowercaseString] : @"";
-    int cat = (type >= 0) ? (type / 512) : -1;
-    int sub = (type >= 0) ? (type % 512) : -1;
-
-    uint8_t lvlByte = *(uint8_t *)((uintptr_t)item + 0x12);
-    uint8_t option1 = *(uint8_t *)((uintptr_t)item + 0x14);
-    uint8_t extOption = *(uint8_t *)((uintptr_t)item + 0x15);
-    uint8_t excFlags = (MuItem_GetExcellentFlags ? MuItem_GetExcellentFlags(item) : (option1 & 0x3F));
-    bool isAncient = (MuItem_GetIsAncient ? MuItem_GetIsAncient(item) : ((extOption & 0x0F) != 0));
-    bool opt380 = (*(uint8_t *)((uintptr_t)item + 0x16) != 0);
-
-    // ==============================================================================
-    // TIER 4 (ƯU TIÊN TUYỆT ĐỐI #1 — NGỌC / JEWELS & VẬT PHẨM REALM/STAR):
-    // Bless, Soul, Chaos, Life, Creation, Guardian, Gemstone, Harmony, Refining, Realm, Star
-    // ==============================================================================
-    if (isRealmOrStarItemName(dispName, type)) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"🌟 Realm/Star (%@)", dispName ?: @"Special"];
-        return 4;
-    }
-    if (cat == 12 && sub == 15) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"💎 Jewel of Chaos (%@)", dispName ?: @"Chaos"];
-        return 4;
-    }
-    if (cat == 14 && (sub == 13 || sub == 14 || sub == 16 || sub == 22 || sub == 31 ||
-                      sub == 41 || sub == 42 || sub == 43 || sub == 44)) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"💎 Ngọc Quý (%@)", dispName ?: @"Jewel"];
-        return 4;
-    }
-    if (lowerName.length > 0 && ([lowerName containsString:@"jewel of"] || [lowerName containsString:@"ngọc "] ||
-                                 [lowerName containsString:@"gemstone"])) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"💎 Ngọc (%@)", dispName ?: @"Jewel"];
-        return 4;
-    }
-
-    // ==============================================================================
-    // TIER 3 (ƯU TIÊN #2 — ĐỒ QUÝ):
-    // 1. Đồ Hoàn Hảo (Exc), Đồ Thần (Ancient), Đồ 380
-    // 2. Hộp Kundun (+1..+5), Box of Luck, Trái tim, Huy chương vàng/bạc
-    // 3. Lông vũ Loch's Feather, Huy hiệu Hoàng tộc Crest of Monarch, Cánh các loại (Wings)
-    // 4. Đồ nhiệm vụ chuyển Class (Sách Đế Vương, Kiếm Gãy, Nước Mắt, Linh Hồn...)
-    // 5. Thú cưỡi quý: Chiến mã DL, Quạ tinh DL, Sói tinh Fenrir, Cash shop pets
-    // ==============================================================================
-    if (excFlags != 0) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"✨ Đồ Hoàn Hảo (%@)", dispName ?: @"Exc"];
-        return 3;
-    }
-    if (isAncient) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"⭐ Đồ Thần (%@)", dispName ?: @"Ancient"];
-        return 3;
-    }
-    if (opt380) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"🌟 Đồ 380 (%@)", dispName ?: @"380"];
-        return 3;
-    }
-    int tierLvlVal = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlByte >> 3) & 0x0F));
-    bool tierHasSkill = (MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(item) : ((lvlByte & 0x80) != 0));
-    bool tierHasLuck = (MuItem_GetHasLuckOption ? MuItem_GetHasLuckOption(item) : ((lvlByte & 0x04) != 0));
-    int tierOpt3 = (MuItem_GetOption3 ? MuItem_GetOption3(item) : (lvlByte & 0x03));
-    if (isClassWantedLootItemEx(cat, sub, tierLvlVal, excFlags, tierHasLuck, tierOpt3, isAncient, tierHasSkill, dispName, [ROLSettings shared], -1)) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"⚔️ Đồ/Orb Chưa Học (%@)", dispName ?: @"ClassItem"];
-        return 3;
-    }
-    if (cat == 12) {
-        if (sub == 14) {
-            if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"🪶 Loch's Feather (%@)", dispName ?: @"Lông Vũ"];
-            return 3;
-        }
-        if (sub == 30) {
-            if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"👑 Crest of Monarch (%@)", dispName ?: @"Huy Hiệu"];
-            return 3;
-        }
-        if ((sub >= 0 && sub <= 6) || (sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53)) {
-            if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"🪽 Cánh (%@)", dispName ?: @"Wings"];
-            return 3;
-        }
-    }
-    if (cat == 14) {
-        if (sub == 11) {
-            uint8_t lvlB11 = *(uint8_t *)((uintptr_t)item + 0x12);
-            int iLvl11 = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlB11 >> 3) & 0x0F));
-            bool isBok = (lowerName.length > 0 && ([lowerName containsString:@"box of kundun"] || [lowerName containsString:@"hộp kundun"]));
-            if (isBok || iLvl11 >= 8) {
-                if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"📦 Box of Kundun (%@)", dispName ?: @"Kundun"];
-                return 3;
-            }
-        }
-        if ((sub >= 23 && sub <= 26) || (sub >= 65 && sub <= 68)) {
-            if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"📜 Đồ Nhiệm Vụ (%@)", dispName ?: @"Quest"];
-            return 3;
-        }
-    }
-    if (cat == 13) {
-        if (sub == 14 || sub == 30 || sub == 31 || sub == 37 || (sub >= 64 && sub <= 70)) {
-            if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"🦄 Thú/Nguyên Liệu Quý (%@)", dispName ?: @"Pet"];
-            return 3;
-        }
-    }
-    if (lowerName.length > 0) {
-        bool isSymK = ([lowerName containsString:@"symbol"] || [lowerName containsString:@"ký hiệu"] || [lowerName containsString:@"biểu tượng"]);
-        if ((!isSymK && [lowerName containsString:@"kundun"]) || [lowerName containsString:@"feather"] ||
-            [lowerName containsString:@"lông vũ"] || [lowerName containsString:@"crest of"] ||
-            [lowerName containsString:@"huy hiệu hoàng tộc"] || [lowerName containsString:@"emperor"] ||
-            [lowerName containsString:@"broken sword"] || [lowerName containsString:@"tear of elf"] ||
-            [lowerName containsString:@"soul of wizard"] || [lowerName containsString:@"ring of glory"] ||
-            [lowerName containsString:@"dark stone"] || [lowerName containsString:@"wing"] ||
-            [lowerName containsString:@"cánh "] || [lowerName containsString:@"ancient"] ||
-            [lowerName containsString:@"excellent"] || [lowerName containsString:@"hoàn hảo"]) {
-            if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"💎 %@", dispName ?: @"Vật Phẩm Quý"];
-            return 3;
-        }
-    }
-
-    // ==============================================================================
-    // TIER 2 (ƯU TIÊN CAO: ĐỒ +3 CÓ +OPTION TRỞ LÊN & RING/PENDANT CÓ +OPTION):
-    // ==============================================================================
-    if (cat <= 11) {
-        int itemLevel = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlByte >> 3) & 0x0F));
-        int itemOpt = (MuItem_GetOption3 ? MuItem_GetOption3(item) : ((lvlByte & 0x03) + (((option1 & 0x40) != 0) ? 4 : 0)));
-
-        bool nameHasPlus3 = false;
-        bool nameHasOpt = false;
-        if (lowerName.length > 0) {
-            for (int pl = 3; pl <= 15; pl++) {
-                NSString *pStr = [NSString stringWithFormat:@"+%d", pl];
-                if ([lowerName containsString:pStr]) {
-                    nameHasPlus3 = true;
-                    break;
-                }
-            }
-            if ([lowerName containsString:@"opt"] || [lowerName containsString:@"option"] ||
-                [lowerName containsString:@"tính năng"]) {
-                nameHasOpt = true;
-            }
-        }
-
-        bool isLevel3WithOption = (itemLevel >= 3 && itemOpt > 0) ||
-                                  (nameHasPlus3 && (itemOpt > 0 || nameHasOpt));
-
-        if (isLevel3WithOption) {
-            int displayLvl = (itemLevel >= 3) ? itemLevel : 3;
-            if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"⭐ Đồ +%d (+Opt:%d) - %@", displayLvl, itemOpt * 4, dispName ?: @"Item+3"];
-            return 2;
-        }
-    }
-    if (cat == 13 && (sub == 8 || sub == 9 || sub == 12 || sub == 13 ||
-                      (sub >= 21 && sub <= 28) || sub == 38 || sub == 39 ||
-                      (lowerName.length > 0 && ([lowerName containsString:@"ring"] || [lowerName containsString:@"nhẫn"] ||
-                                                [lowerName containsString:@"pendant"] || [lowerName containsString:@"dây chuyền"])))) {
-        int itemOpt = (MuItem_GetOption3 ? MuItem_GetOption3(item) : ((lvlByte & 0x03) + (((option1 & 0x40) != 0) ? 4 : 0)));
-        if (itemOpt > 0) {
-            if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"💍 Ring/Pendant (+Opt:%d%%) - %@", itemOpt, dispName ?: @"Ring/Pendant"];
-            return 2;
-        }
-    }
-
-    // ==============================================================================
-    // TIER 1 (VẬT PHẨM BÌNH THƯỜNG: PET DƠI/HORN, EVENT ITEM ĐƯỢC CHỌN, CUSTOM KW)
-    // ==============================================================================
-    if (outTierLabel) *outTierLabel = dispName ?: @"Vật Phẩm";
-    return 1;
-}
-
-static void *getDropByKey(void *bootstrap, int targetKey) {
-    if (!bootstrap) bootstrap = g_bootstrapInstance;
-    if (!bootstrap || g_offset_ground == 0 || g_offset_groundDrops == 0) return NULL;
-    void *ground = *(void **)((uintptr_t)bootstrap + g_offset_ground);
-    if (!ground || (uintptr_t)ground < 0x100000000) return NULL;
-    void *dict = *(void **)((uintptr_t)ground + g_offset_groundDrops);
-    if (!dict || (uintptr_t)dict < 0x100000000) return NULL;
-    int count = *(int *)((uintptr_t)dict + 0x20);
-    void *entries = *(void **)((uintptr_t)dict + 0x18);
-    if (!entries || (uintptr_t)entries < 0x100000000 || count <= 0 || count >= 2000) return NULL;
-    for (int i = 0; i < count; i++) {
-        uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
-        int hashCode = *(int *)entry;
-        if (hashCode < 0) continue;
-        int key = *(int *)(entry + 8);
-        if (key == targetKey) {
-            return *(void **)(entry + 16);
-        }
-    }
-    return NULL;
-}
-
-static bool isDropWanted(void *bootstrap, int key) {
-    ROLSettings *cfg = [ROLSettings shared];
-    if (cfg.lootMode == 2) return false;
-    if (!bootstrap) bootstrap = g_bootstrapInstance;
-    void *drop = getDropByKey(bootstrap, key);
-    if (!drop || (uintptr_t)drop < 0x100000000) return false;
-    void *item = (g_offset_drop_item > 0) ? *(void **)((uintptr_t)drop + g_offset_drop_item) : NULL;
-    int money = (g_offset_drop_money > 0) ? *(int32_t *)((uintptr_t)drop + g_offset_drop_money) : 0;
-    if (money > 0) return cfg.lootZen;
-    if (item && (uintptr_t)item > 0x100000000) {
-        int16_t type = *(int16_t *)((uintptr_t)item + 0x10);
-        if (type == 7183 || (type >= 0 && (type / 512 == 14) && (type % 512 == 15))) {
-            return cfg.lootZen;
-        }
-        NSString *dispName = getItemDisplayName(item);
-        NSString *ln = dispName ? [dispName lowercaseString] : @"";
-        if (type < 0 && ([ln isEqualToString:@"zen"] || [ln hasPrefix:@"zen "] || [ln hasPrefix:@"zen("])) {
-            return cfg.lootZen;
-        }
-        return shouldLootItem(item);
-    }
-    return false;
-}
-
-static bool hook_GameBootstrap_SendPickup(void *self, int itemKey, const void *method) {
-    if (!self) self = g_bootstrapInstance;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    ROLSettings *cfg = [ROLSettings shared];
-    bool manualUserAction = (!s_isBotAutoPicking &&
-                             (!cfg || !cfg.isBotRunning ||
-                              isUserManuallyInteracting() ||
-                              (s_lastRealUserTouchTime > 0 && now - s_lastRealUserTouchTime < 6.0)));
-    if (manualUserAction) {
-        // Khi tạm dừng Auto hoặc thao tác tay: cho phép người chơi nhặt mọi món đồ không bị bộ lọc chặn!
-        return orig_GameBootstrap_SendPickup ? orig_GameBootstrap_SendPickup(self, itemKey, method) : true;
-    }
-    // CHẶN TRIỆT ĐỂ 100% ĐỒ TRẮNG, ĐỒ RÁC, LINH TINH KHÔNG MONG MUỐN KHI BOT / HELPER TỰ NHẶT!
-    if (self && !isDropWanted(self, itemKey)) {
-        static int s_blockedPickupCount = 0;
-        if (++s_blockedPickupCount % 15 == 1) {
-            ROL_Log(@"[ROLAuto LootBlock] 🛡️ SendPickup: Đã CHẶN bot nhặt đồ trắng/rác key=%d", itemKey);
-        }
-        return false;
-    }
-    if (orig_GameBootstrap_SendPickup) {
-        return orig_GameBootstrap_SendPickup(self, itemKey, method);
-    }
-    return true;
-}
-
-static void hook_MuLoginClient_SendItemGet(void *client, int itemKey, const void *method) {
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    ROLSettings *cfg = [ROLSettings shared];
-    bool manualUserAction = (!s_isBotAutoPicking &&
-                             (!cfg || !cfg.isBotRunning ||
-                              isUserManuallyInteracting() ||
-                              (s_lastRealUserTouchTime > 0 && now - s_lastRealUserTouchTime < 6.0)));
-    if (manualUserAction) {
-        if (orig_MuLoginClient_SendItemGet) orig_MuLoginClient_SendItemGet(client, itemKey, method);
-        return;
-    }
-    // CHẶN TRIỆT ĐỂ GÓI TIN NHẶT ĐỒ TRẮNG / RÁC GỬI LÊN SERVER TỪ BẤT KỲ NGUỒN TỰ ĐỘNG NÀO!
-    if (g_bootstrapInstance && !isDropWanted(g_bootstrapInstance, itemKey)) {
-        static int s_blockedItemGetCount = 0;
-        if (++s_blockedItemGetCount % 15 == 1) {
-            ROL_Log(@"[ROLAuto LootBlock] 🛡️ SendItemGet: Đã CHẶN gửi gói tin bot nhặt đồ trắng/rác key=%d lên server", itemKey);
-        }
-        return;
-    }
-    if (!rolPacketGuardAllow(ROLPktItemGet, (uint64_t)(uint32_t)itemKey, true)) {
-        return;
-    }
-    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
-    if (orig_MuLoginClient_SendItemGet) {
-        orig_MuLoginClient_SendItemGet(client, itemKey, method);
-    }
-}
-
-static bool hook_GameBootstrap_HelperDropPassesFilter(void *self, void *item, const void *method) {
-    if (!self || !item || (uintptr_t)item < 0x100000000) return false;
-    ROLSettings *cfg = [ROLSettings shared];
-    if (!cfg || !cfg.isBotRunning) {
-        return orig_GameBootstrap_HelperDropPassesFilter ? orig_GameBootstrap_HelperDropPassesFilter(self, item, method) : true;
-    }
-    // Chế độ 2: Tắt Nhặt hoàn toàn
-    if (cfg.lootMode == 2) {
-        return false;
-    }
-    
-    // Kiểm tra qua bộ lọc chuẩn shouldLootItem: Chặn 100% đồ trắng rác, sách phép, ngọc skill không mong muốn ở cả 2 mode!
-    bool pass = shouldLootItem(item);
-    if (!pass) return false;
-    
-    // Nếu chọn theo Helper (lootMode == 1), tôn trọng thêm bộ lọc riêng của Game Helper nếu Helper từ chối
-    if (cfg.lootMode == 1) {
-        if (orig_GameBootstrap_HelperDropPassesFilter) {
-            return orig_GameBootstrap_HelperDropPassesFilter(self, item, method);
-        }
-    }
-    
-    static int s_lootFilterLogCount = 0;
-    if (++s_lootFilterLogCount % 20 == 1) {
-        NSString *name = getItemDisplayName(item) ?: @"UnknownItem";
-        ROL_Log(@"[ROLAuto LootFilter] Drop '%@' -> ✅ NHẶT (Đồ Quý)", name);
-    }
-    return true;
-}
-
-static bool hook_GameBootstrap_HelperWantsDrop(void *self, int dropKey, const void *method) {
-    if (!self || dropKey < 0) return false;
-    ROLSettings *cfg = [ROLSettings shared];
-    if (!cfg || !cfg.isBotRunning) {
-        return orig_GameBootstrap_HelperWantsDrop ? orig_GameBootstrap_HelperWantsDrop(self, dropKey, method) : true;
-    }
-    if (cfg.lootMode == 2) return false;
-
-    // Đồng bộ cờ ObtainPickMoney/Selected trước khi hỏi HelperWantsDrop gốc để tránh lệch config khi bật/tắt Zen
-    void *helperObj = (g_offset_helperConfig > 0) ? *(void **)((uintptr_t)self + g_offset_helperConfig) : NULL;
-    if (helperObj && (uintptr_t)helperObj > 0x100000000) {
-        if (g_off_hlp_pickNear > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickNear) = 0;
-        if (g_off_hlp_pickSelected > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickSelected) = 1;
-        if (g_off_hlp_pickMoney > 0)    *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickMoney) = (cfg.lootZen ? 1 : 0);
-    }
-
-    if (!isDropWanted(self, dropKey)) return false;
-
-    // Gọi orig_GameBootstrap_HelperWantsDrop(self, dropKey):
-    // - Nếu là Zen: kiểm tra ObtainPickMoney (cfg.lootZen)
-    // - Nếu là Item: gọi HelperDropPassesFilter(self, item) + kiểm tra còn ô trống trong túi đồ!
-    bool want = orig_GameBootstrap_HelperWantsDrop ? orig_GameBootstrap_HelperWantsDrop(self, dropKey, method) : true;
-    if (want) {
-        static NSTimeInterval s_lastHlpWantLog = 0;
-        NSTimeInterval nowL = [NSDate timeIntervalSinceReferenceDate];
-        if (nowL - s_lastHlpWantLog >= 12.0) {
-            s_lastHlpWantLog = nowL;
-            ROL_Log(@"[ROLAuto HelperLoot] ✅ HelperWantsDrop chấp nhận key=%d (zen=%d, mode=%ld)",
-                    dropKey, (int)cfg.lootZen, (long)cfg.lootMode);
-        }
-    }
-    return want;
-}
-
 // ==============================================================================
 // QUÉT & NHẬN DIỆN QUÁI VẬT TRỰC TIẾP TRONG BẢN ĐỒ QUA NpcManager (TẦM NHÌN TOÀN MÀN HÌNH)
 // Ưu tiên quái có Line-of-Sight thông thoáng & trong tầm đánh, tránh kẹt sau tường!
@@ -12923,545 +12008,6 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
     if (outNearestKey) *outNearestKey = closestKey;
     if (outNearestCoord) *outNearestCoord = closestCoord;
     return monCount;
-}
-
-static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
-    if (!self) return;
-    void *helperObj = (g_offset_helperConfig > 0) ? *(void **)((uintptr_t)self + g_offset_helperConfig) : NULL;
-    ROLSettings *cfg = [ROLSettings shared];
-
-    // Hàm này được gọi từ action loop 12.5Hz. Việc ghi lại đúng cùng các cờ
-    // Helper ở mọi tick không mang thêm thông tin, nhưng làm tăng contention
-    // với state nội bộ của game khi đang di chuyển/ra đòn.
-    static void *s_lastConfiguredHelper = NULL;
-    static NSTimeInterval s_lastHelperConfigTime = 0;
-    static uint64_t s_lastHelperCfgSig = 0;
-    int curSpotRange = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
-    uint64_t cfgSig = ((uint64_t)(cfg.lootMode & 0xF)) |
-                      ((uint64_t)(cfg.lootZen ? 1 : 0) << 4) |
-                      ((uint64_t)(cfg.lootJewels ? 1 : 0) << 5) |
-                      ((uint64_t)(cfg.lootAncient ? 1 : 0) << 6) |
-                      ((uint64_t)(cfg.lootExcellent ? 1 : 0) << 7) |
-                      ((uint64_t)(patrolSelectiveMode ? 1 : 0) << 8) |
-                      ((uint64_t)(cfg.combatMode & 0xF) << 9) |
-                      ((uint64_t)(curSpotRange & 0xF) << 13) |
-                      ((uint64_t)(cfg.targetSpot.x & 0xFF) << 17) |
-                      ((uint64_t)(cfg.targetSpot.y & 0xFF) << 25);
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (helperObj == s_lastConfiguredHelper && cfgSig == s_lastHelperCfgSig && now - s_lastHelperConfigTime < 0.50) {
-        return;
-    }
-    s_lastConfiguredHelper = helperObj;
-    s_lastHelperCfgSig = cfgSig;
-    s_lastHelperConfigTime = now;
-    
-    // ĐỂ NGUYÊN TẦM SĂN VÀ TẦM SKILL MẶC ĐỊNH CỦA GAME (KHÔNG GHI ĐÈ huntingRange hay _cfgAutoRange)
-    if (helperObj && (uintptr_t)helperObj > 0x100000000) {
-        if (g_off_hlp_attackOn > 0) {
-            *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_attackOn) = 1;
-        }
-        if (cfg.combatMode == 0 && !patrolSelectiveMode) {
-            // CHẾ ĐỘ 0 (Cắm bãi MU Helper): Đánh & nhặt đồ hoàn toàn bằng Helper tại chỗ, bán kính mặc định 6 ô!
-            int spotRange = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
-            if (g_off_hlp_huntingRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_huntingRange) = spotRange;
-            }
-            if (g_off_hlp_distanceReturnOn > 0) {
-                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceReturnOn) = 1;
-            }
-            if (g_off_hlp_distanceLongOn > 0) {
-                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceLongOn) = 0;
-            }
-            if (g_off_hlp_distanceMin > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_distanceMin) = 0;
-            }
-            if (cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) {
-                if (g_off_hlp_mapPosX > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosX) = cfg.targetSpot.x;
-                if (g_off_hlp_mapPosY > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosY) = cfg.targetSpot.y;
-            }
-            if (g_off_hlp_recPotOn > 0) {
-                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_recPotOn) = 1;
-            }
-            if (g_off_hlp_recPotPct > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_recPotPct) = (cfg.isFarmer ? 65 : 70);
-            }
-            if (g_off_hlp_manaPotPct > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_manaPotPct) = 40;
-            }
-            if (g_off_hlp_obtainRepairOn > 0) {
-                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_obtainRepairOn) = (cfg.autoRepairEnabled ? 1 : 0);
-            }
-            if (g_off_hlp_maxObtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_maxObtainRange) = spotRange;
-            }
-            if (g_off_hlp_obtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_obtainRange) = spotRange;
-            }
-        } else {
-            if (g_off_hlp_distanceLongOn > 0) {
-                // Chế độ tuần tra 1/2: Cấm Helper tự ý đuổi quái để không xung đột với SafeAStar
-                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceLongOn) = 0;
-            }
-            if (g_off_hlp_distanceReturnOn > 0) {
-                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceReturnOn) = 0;
-            }
-            if (g_off_hlp_maxObtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_maxObtainRange) = 6;
-            }
-            if (g_off_hlp_obtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_obtainRange) = 6;
-            }
-        }
-        
-        if (cfg.lootMode == 2) {
-            // Tắt Nhặt: Đặt toàn bộ cờ nhặt về 0
-            if (g_off_hlp_pickNear > 0)      *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickNear) = 0;
-            if (g_off_hlp_pickSelected > 0)  *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickSelected) = 0;
-            if (g_off_hlp_pickJewels > 0)    *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickJewels) = 0;
-            if (g_off_hlp_pickAncient > 0)   *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickAncient) = 0;
-            if (g_off_hlp_pickMoney > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickMoney) = 0;
-            if (g_off_hlp_pickExcellent > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExcellent) = 0;
-            if (g_off_hlp_pickExtra > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExtra) = 0;
-        } else if (cfg.lootMode == 1) {
-            // Theo Game Helper: Chỉ nhặt vật phẩm đã chọn (Zen, Ngọc, Đồ Ex, Đồ Thần, +3 Op) - TẮT pickNear để chặn 100% đồ trắng rác!
-            if (g_off_hlp_pickNear > 0)      *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickNear) = 0;
-            if (g_off_hlp_pickSelected > 0)  *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickSelected) = 1;
-            if (g_off_hlp_pickJewels > 0)    *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickJewels) = (cfg.lootJewels ? 1 : 0);
-            if (g_off_hlp_pickAncient > 0)   *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickAncient) = (cfg.lootAncient ? 1 : 0);
-            if (g_off_hlp_pickMoney > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickMoney) = (cfg.lootZen ? 1 : 0);
-            if (g_off_hlp_pickExcellent > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExcellent) = (cfg.lootExcellent ? 1 : 0);
-            if (g_off_hlp_pickExtra > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExtra) = (cfg.isFarmer ? 0 : (cfg.lootLevel3LuckOpt ? 1 : 0));
-        } else {
-            // Chế độ 0 (Auto Tweak):
-            // TẮT pickNear để Helper không tự ý nhặt đồ trắng rác, bật Zen / Ngọc / Exc / Thần (Farmer chỉ nhặt đồ quý & ngọc, tắt pickExtra)
-            if (g_off_hlp_pickNear > 0)      *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickNear) = 0;
-            if (g_off_hlp_pickSelected > 0)  *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickSelected) = 1;
-            if (g_off_hlp_pickJewels > 0)    *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickJewels) = (cfg.lootJewels ? 1 : 0);
-            if (g_off_hlp_pickAncient > 0)   *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickAncient) = (cfg.lootAncient ? 1 : 0);
-            if (g_off_hlp_pickMoney > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickMoney) = (cfg.lootZen ? 1 : 0);
-            if (g_off_hlp_pickExcellent > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExcellent) = (cfg.lootExcellent ? 1 : 0);
-            if (g_off_hlp_pickExtra > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExtra) = (cfg.isFarmer ? 0 : (cfg.lootLevel3LuckOpt ? 1 : 0));
-        }
-        sanitizeMuHelperSkillsAndLog(self, helperObj, cfg);
-    }
-}
-
-struct ROLDropCandidate {
-    int key;
-    TileCoord coord;
-    float dist;
-    bool isMoney;
-    int tier;
-    NSString *name;
-};
-
-struct ROLDropAttempt {
-    int key;
-    int attempts;
-    NSTimeInterval firstSeenAt;
-    double reactDelay;
-    NSTimeInterval lastAttempt;
-    NSTimeInterval skipUntil;
-};
-#define ROL_MAX_DROP_ATTEMPTS 64
-static ROLDropAttempt s_dropAttempts[ROL_MAX_DROP_ATTEMPTS] = {};
-static int s_dropAttemptCursor = 0;
-static NSTimeInterval s_globalLastDropSeenTime = 0;
-// Ngân sách toàn cục cho lệnh nhặt gần (ngẫu nhiên theo phản xạ người thật thay vì 0ms cứng nhắc)
-static NSTimeInterval s_lastImmediatePickupRequest = 0;
-static double s_nextImmPickupGap = 0.18;
-
-static ROLDropAttempt* getDropAttemptSlot(int key, bool create) {
-    for (int i = 0; i < ROL_MAX_DROP_ATTEMPTS; i++) {
-        if (s_dropAttempts[i].key == key) return &s_dropAttempts[i];
-    }
-    if (!create) return NULL;
-    ROLDropAttempt *slot = &s_dropAttempts[s_dropAttemptCursor];
-    s_dropAttemptCursor = (s_dropAttemptCursor + 1) % ROL_MAX_DROP_ATTEMPTS;
-    slot->key = key;
-    slot->attempts = 0;
-    slot->firstSeenAt = [NSDate timeIntervalSinceReferenceDate];
-    slot->reactDelay = 0.0;
-    slot->lastAttempt = 0;
-    slot->skipUntil = 0;
-    return slot;
-}
-
-static void blacklistDropKey(int key, NSTimeInterval until) {
-    if (key < 0) return;
-    ROLDropAttempt *slot = getDropAttemptSlot(key, true);
-    if (slot) {
-        slot->skipUntil = until;
-        slot->attempts = 0;
-    }
-}
-
-static void initDropCandidate(ROLDropCandidate *c) {
-    if (!c) return;
-    c->key = -1;
-    c->coord = (TileCoord){0, 0};
-    c->dist = 9999.0f;
-    c->isMoney = false;
-    c->tier = 0;
-    c->name = nil;
-}
-
-static int scanGroundDrops(
-    void *self,
-    TileCoord heroCoord,
-    float maxRange,
-    ROLDropCandidate *outBestItem,
-    ROLDropCandidate *outBestMoney,
-    int *outImmediatePicked
-) {
-    initDropCandidate(outBestItem);
-    initDropCandidate(outBestMoney);
-    if (outImmediatePicked) *outImmediatePicked = 0;
-
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    ROLSettings *cfg = [ROLSettings shared];
-
-    void *ground = (self && g_offset_ground > 0) ? *(void **)((uintptr_t)self + g_offset_ground) : NULL;
-    void *dict = (ground && (uintptr_t)ground > 0x100000000 && g_offset_groundDrops > 0) ? *(void **)((uintptr_t)ground + g_offset_groundDrops) : NULL;
-    int count = (dict && (uintptr_t)dict > 0x100000000) ? *(int *)((uintptr_t)dict + 0x20) : -1;
-
-    static NSTimeInterval s_lastGroundProbe = 0;
-    if (now - s_lastGroundProbe >= 60.0) {
-        s_lastGroundProbe = now;
-        ROL_Log(@"[ROLGroundProbe] self=%p, gOff=0x%lx, ground=%p, dOff=0x%lx, dict=%p, count=%d, cfgLootMode=%ld, lootZen=%d",
-                self, g_offset_ground, ground, g_offset_groundDrops, dict, count, (long)cfg.lootMode, cfg.lootZen ? 1 : 0);
-    }
-
-    if (!self || g_offset_ground == 0 || g_offset_groundDrops == 0) return 0;
-    if (cfg.lootMode == 2) return 0;
-    if (!ground || (uintptr_t)ground < 0x100000000) return 0;
-    if (!dict || (uintptr_t)dict < 0x100000000) return 0;
-
-    void *entries = *(void **)((uintptr_t)dict + 0x18);
-    size_t posOff = (g_offset_drop_pos > 0) ? g_offset_drop_pos : 0x2c;
-    static NSTimeInterval s_lastGroundDiag = 0;
-    if (now - s_lastGroundDiag >= 60.0) {
-        s_lastGroundDiag = now;
-        ROL_Log(@"[ROLGroundScan] ground=%p (off=0x%lx), dict=%p (off=0x%lx), dropsCount=%d, hero=(%d, %d)",
-                ground, g_offset_ground, dict, g_offset_groundDrops, count, heroCoord.x, heroCoord.y);
-    }
-    if (!entries || (uintptr_t)entries < 0x100000000 || count <= 0 || count >= 2000) return 0;
-
-    int wantedCount = 0;
-    int immSent = 0;
-    float bestItemDist = 9999.0f;
-    float bestMoneyDist = 9999.0f;
-    void *login = getLoginClient(self);
-    bool inPartyNow = s_cachedInParty || (login && (uintptr_t)login > 0x100000000 && MuLoginClient_get_InParty && MuLoginClient_get_InParty(login));
-    if (login && (uintptr_t)login > 0x100000000) {
-        // Kiểm tra xem Server có từ chối nhặt vật phẩm không (_pickupRefusedPending)
-        size_t offRefPend = (g_offset_login_pickupRefusedPending > 0) ? g_offset_login_pickupRefusedPending : 0x7c9;
-        size_t offRefKey = (g_offset_login_pickupRefusedKey > 0) ? g_offset_login_pickupRefusedKey : 0x7c4;
-        size_t offRefOwned = (g_offset_login_pickupRefusedOwned > 0) ? g_offset_login_pickupRefusedOwned : 0x7c8;
-
-        uint8_t refusedPending = *(uint8_t *)((uintptr_t)login + offRefPend);
-        if (refusedPending) {
-            int refKey = *(int32_t *)((uintptr_t)login + offRefKey);
-            bool refOwned = (*(uint8_t *)((uintptr_t)login + offRefOwned) != 0);
-            *(uint8_t *)((uintptr_t)login + offRefPend) = 0; // Xoá cờ pending từ chối
-            if (refKey >= 0) {
-                // Trong Party hoặc đồ quý vừa rớt: quyền nhặt có thể tạm khóa 2-4s rồi mở chia PT.
-                // Cho phép thử lại nhanh sau 2.6-3.8s tối đa 2 lần nếu refOwned, quá 2 lần hoặc đồ rác mới blacklist 15s!
-                ROLDropAttempt *rAtt = getDropAttemptSlot(refKey, true);
-                NSTimeInterval blDuration = 15.0;
-                if (refOwned && inPartyNow && rAtt && rAtt->attempts < 3) {
-                    blDuration = rolHumanRand(2.4, 3.8);
-                }
-                blacklistDropKey(refKey, now + blDuration);
-                ROL_Log(@"[ROLAuto Loot] ⛔ Server TỪ CHỐI nhặt key=%d (owned=%d, pt=%d) -> Chờ %.1fs!", refKey, refOwned ? 1 : 0, inPartyNow ? 1 : 0, blDuration);
-            }
-        }
-
-        if (g_offset_login_pickupPending > 0) {
-            *(uint8_t *)((uintptr_t)login + g_offset_login_pickupPending) = 0;
-        }
-        size_t offLootLock = (g_offset_login_lootLockedTick > 0) ? g_offset_login_lootLockedTick : 0x7cc;
-        *(int32_t *)((uintptr_t)login + offLootLock) = 0;
-    }
-
-    // Lưu ứng viên nhặt tức thì có ĐỘ ƯU TIÊN CAO NHẤT (Ngọc > Đồ quý > Đồ +3 Op > Zen > Đồ thường)
-    // Tránh nhặt theo thứ tự ngẫu nhiên của hash-table làm đồ thường giành mất lượt của Ngọc/Đồ quý/Zen!
-    int bestImmKey = -1;
-    int bestImmPrio = -1;
-    int bestImmTier = -1;
-    bool bestImmIsMoney = false;
-    int bestImmMoneyAmt = 0;
-    int bestImmCat = -1;
-    int bestImmSub = -1;
-    float bestImmDist = 9999.0f;
-    NSString *bestImmLabel = nil;
-
-    for (int i = 0; i < count; i++) {
-        uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
-        int hashCode = *(int *)entry;
-        if (hashCode < 0) continue;
-        int key = *(int *)(entry + 8);
-        if (key < 0) continue;
-        void *drop = *(void **)(entry + 16);
-        if (!drop || (uintptr_t)drop < 0x100000000) continue;
-
-        void *item = (g_offset_drop_item > 0) ? *(void **)((uintptr_t)drop + g_offset_drop_item) : NULL;
-        int money = (g_offset_drop_money > 0) ? *(int32_t *)((uintptr_t)drop + g_offset_drop_money) : 0;
-        bool isMoney = (money > 0);
-        if (!isMoney && item && (uintptr_t)item > 0x100000000) {
-            int16_t type = *(int16_t *)((uintptr_t)item + 0x10);
-            if (type == 7183 || (type >= 0 && (type / 512 == 14) && (type % 512 == 15))) {
-                isMoney = true;
-            } else if (type < 0) {
-                NSString *dispName = getItemDisplayName(item);
-                NSString *ln = dispName ? [dispName lowercaseString] : @"";
-                if ([ln isEqualToString:@"zen"] || [ln hasPrefix:@"zen "] || [ln hasPrefix:@"zen("]) {
-                    isMoney = true;
-                }
-            }
-        }
-
-        bool wanted = false;
-        if (cfg.lootMode == 0) {
-            if (isMoney) wanted = cfg.lootZen;
-            else if (item && (uintptr_t)item > 0x100000000) wanted = shouldLootItem(item);
-        } else if (cfg.lootMode == 1) {
-            if (item && (uintptr_t)item > 0x100000000) {
-                wanted = shouldLootItem(item);
-                if (wanted && orig_GameBootstrap_HelperDropPassesFilter) {
-                    @try { wanted = orig_GameBootstrap_HelperDropPassesFilter(self, item, NULL); } @catch (id ex) {}
-                }
-            } else if (isMoney) {
-                wanted = cfg.lootZen;
-            }
-        }
-        if (!wanted) continue;
-
-        UnityVector3 dPos = *(UnityVector3 *)((uintptr_t)drop + posOff);
-        int tx = (int)roundf(dPos.x);
-        int ty = (int)roundf(dPos.z);
-        if (tx <= 0 || ty <= 0 || tx > 255 || ty > 255) continue;
-
-        float dist = hypotf((float)(tx - heroCoord.x), (float)(ty - heroCoord.y));
-        if (dist > maxRange) continue;
-
-        ROLDropAttempt *att = getDropAttemptSlot(key, true);
-        if (att && now < att->skipUntil) continue;
-
-        wantedCount++;
-        s_globalLastDropSeenTime = now;
-
-        NSString *tierLabel = nil;
-        int tier = getItemLootTier(item, isMoney, &tierLabel);
-
-        // Gán độ trễ phản xạ mắt-tay tự nhiên theo từng máy + tài khoản (nhặt gọn trên đà chạy, không phải quay đầu lại!)
-        if (att && att->reactDelay <= 0.0) {
-            ROLHumanPersona rlp = getHumanPersona(cfg);
-            double tScale = fmin(1.18, fmax(0.84, (double)rlp.tempoScale));
-            if (inPartyNow) {
-                if (tier >= 2 || isMoney) att->reactDelay = rolHumanAsymRand(0.03, 0.08, rlp.seed) * tScale;
-                else att->reactDelay = rolHumanAsymRand(0.05, 0.13, rlp.seed) * tScale;
-            } else {
-                if (tier >= 3) att->reactDelay = rolHumanAsymRand(0.05, 0.15, rlp.seed) * tScale;      // Ngọc/Đồ quý/Orb hệ: 50-150ms
-                else if (tier == 2) att->reactDelay = rolHumanAsymRand(0.08, 0.19, rlp.seed) * tScale; // Đồ +3 Op: 80-190ms
-                else att->reactDelay = rolHumanAsymRand(0.10, 0.24, rlp.seed) * tScale;                // Zen/Đồ thường: 100-240ms
-            }
-        }
-        bool readyHumanReact = (!att || (now - att->firstSeenAt >= att->reactDelay));
-
-        // Xếp hạng ưu tiên nhặt tức thì:
-        // 50 = Ngọc (Tier 4), 40 = Đồ quý (Tier 3), 30 = Đồ +3 Op/Luck (Tier 2), 20 = Zen, 10 = Đồ thường (Tier 1)
-        int immPrio = (tier >= 4) ? 50 : ((tier == 3) ? 40 : ((tier == 2) ? 30 : (isMoney ? 20 : 10)));
-        float instantPickRange = inPartyNow ? ((tier >= 2) ? 2.65f : 2.50f) : ((tier >= 3) ? 2.52f : ((tier == 2) ? 2.48f : 2.45f));
-        if (dist <= instantPickRange && readyHumanReact) {
-            float minInterval = inPartyNow
-                ? ((tier >= 2) ? 0.07f : (isMoney ? 0.12f : 0.18f))
-                : ((tier >= 3) ? 0.11f : ((tier == 2) ? 0.14f : (isMoney ? 0.17f : 0.25f)));
-            if (!att || (now - att->lastAttempt >= minInterval)) {
-                if (immPrio > bestImmPrio || (immPrio == bestImmPrio && dist < bestImmDist)) {
-                    bestImmKey = key;
-                    bestImmPrio = immPrio;
-                    bestImmTier = tier;
-                    bestImmIsMoney = isMoney;
-                    bestImmMoneyAmt = money;
-                    if (!isMoney && item && (uintptr_t)item > 0x100000000) {
-                        int16_t tImm = *(int16_t *)((uintptr_t)item + 0x10);
-                        bestImmCat = (tImm >= 0) ? (tImm / 512) : -1;
-                        bestImmSub = (tImm >= 0) ? (tImm % 512) : -1;
-                    } else {
-                        bestImmCat = -1;
-                        bestImmSub = -1;
-                    }
-                    bestImmDist = dist;
-                    bestImmLabel = tierLabel;
-                }
-            }
-        }
-
-        if (!isMoney) {
-            bool isBetter = false;
-            if (!outBestItem || outBestItem->key < 0) {
-                isBetter = true;
-            } else if (tier > outBestItem->tier) {
-                // ƯU TIÊN TỐI CAO THEO TIER: Ngọc (4) > Đồ quý (3) > +3 Op (2) > Đồ thường (1)
-                isBetter = true;
-            } else if (tier == outBestItem->tier) {
-                // Cùng Tier: ưu tiên món ở gần hơn
-                if (dist < outBestItem->dist) {
-                    isBetter = true;
-                }
-            }
-            if (isBetter && outBestItem) {
-                outBestItem->key = key;
-                outBestItem->coord = (TileCoord){tx, ty};
-                outBestItem->dist = dist;
-                outBestItem->isMoney = false;
-                outBestItem->tier = tier;
-                outBestItem->name = tierLabel ?: (getItemDisplayName(item) ?: @"Item");
-            }
-        } else {
-            if (outBestMoney && dist < bestMoneyDist) {
-                bestMoneyDist = dist;
-                outBestMoney->key = key;
-                outBestMoney->coord = (TileCoord){tx, ty};
-                outBestMoney->dist = dist;
-                outBestMoney->isMoney = true;
-                outBestMoney->tier = 0;
-                outBestMoney->name = @"Zen";
-            }
-        }
-    }
-
-    // Gửi lệnh nhặt tức thì (rút ngắn gap xuống 60-140ms khi trong Party để gom kịp đồ PT!)
-    if (bestImmKey >= 0 && !bestImmIsMoney && s_bagFullPickupCooldownUntil > now) {
-        bestImmKey = -1;
-    }
-    if (bestImmKey >= 0 && !bestImmIsMoney && login && (uintptr_t)login > 0x100000000 && g_offset_invSlots > 0) {
-        void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
-        if (invSlots && (uintptr_t)invSlots > 0x100000000) {
-            uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
-            if (numSlots > 12 && numSlots <= 128) {
-                int freeSlots = 0;
-                void **slotPtrs = (void **)((uintptr_t)invSlots + 0x20);
-                for (uint32_t s = 12; s < numSlots; s++) {
-                    if (!slotPtrs[s] || (uintptr_t)slotPtrs[s] < 0x100000000) {
-                        freeSlots++;
-                        break;
-                    }
-                }
-                if (freeSlots == 0) {
-                    s_bagFullPickupCooldownUntil = now + rolHumanRand(6.0, 10.0);
-                    bestImmKey = -1;
-                    ROL_Log(@"[ROLAuto AntiLoop] 🎒 Túi đồ đã đầy -> Tạm dừng gửi lệnh nhặt item 6-10s (vẫn nhặt Zen)!");
-                }
-            }
-        }
-    }
-    if (bestImmKey >= 0 && (now - s_lastImmediatePickupRequest >= s_nextImmPickupGap)) {
-        ROLDropAttempt *att = getDropAttemptSlot(bestImmKey, true);
-        double sameKeyCd = inPartyNow ? rolHumanRand(0.22, 0.36) : rolHumanRand(0.32, 0.52);
-        bool sameKeyCooling = (att && att->lastAttempt > 0 && (now - att->lastAttempt < sameKeyCd));
-        if (!sameKeyCooling) {
-            if (att) {
-                att->lastAttempt = now;
-                att->attempts++;
-                int maxAtt = bestImmIsMoney ? 6 : ((bestImmTier >= 2) ? 10 : 6);
-                if (att->attempts >= maxAtt) {
-                    NSTimeInterval skipDuration = bestImmIsMoney ? rolHumanRand(2.2, 3.8) : ((bestImmTier >= 2) ? rolHumanRand(3.5, 5.5) : rolHumanRand(5.0, 8.0));
-                    att->skipUntil = now + skipDuration;
-                    blacklistDropKey(bestImmKey, now + skipDuration);
-                    att->attempts = 0;
-                    ROL_Log(@"[ROLAuto Loot] ⚠️ Quá %d lần không nhặt được key=%d (%@) -> Tạm dừng %.1fs rồi thử lại!",
-                            maxAtt, bestImmKey, bestImmLabel ?: @"Item", skipDuration);
-                }
-            }
-            @try {
-                emitCorrelatedHumanInput(2, 0.0f, 0.0f);
-                bool okPick = false;
-                s_isBotAutoPicking = true;
-                if (GameBootstrap_SendPickup) {
-                    okPick = GameBootstrap_SendPickup(self, bestImmKey);
-                }
-                if (!okPick && login && g_offset_login_pickupPending > 0) {
-                    *(uint8_t *)((uintptr_t)login + g_offset_login_pickupPending) = 0;
-                }
-                if (!okPick && login && MuLoginClient_SendItemGet) {
-                    MuLoginClient_SendItemGet(login, bestImmKey);
-                    okPick = true;
-                }
-                s_isBotAutoPicking = false;
-                if (okPick) {
-                    ROLHumanPersona lp = getHumanPersona(cfg);
-                    s_lastImmediatePickupRequest = now;
-                    double baseLootGap = inPartyNow
-                        ? rolHumanAsymRand(0.10, 0.18, lp.seed) * (double)lp.tempoScale
-                        : ((bestImmTier >= 3) ? rolHumanAsymRand(0.11, 0.21, lp.seed) * (double)lp.tempoScale
-                                              : rolHumanAsymRand(0.14, 0.27, lp.seed) * (double)lp.tempoScale);
-                    if (baseLootGap < 0.11) baseLootGap = 0.11;
-                    if (baseLootGap > 0.30) baseLootGap = 0.30;
-                    s_nextImmPickupGap = baseLootGap;
-                    if (!bestImmIsMoney && bestImmTier >= 2) {
-                        recordSessionDropLooted(bestImmKey, bestImmTier);
-                        recordDailyLootedDrop(bestImmKey, bestImmLabel, bestImmTier, false, 0, bestImmCat, bestImmSub);
-                    } else if (bestImmIsMoney) {
-                        recordDailyLootedDrop(bestImmKey, @"Zen", 0, true, bestImmMoneyAmt, 14, 15);
-                    }
-                    NSString *tag = (bestImmTier >= 4) ? @"💎 [NGỌC QUÝ]" :
-                                    ((bestImmTier == 3) ? @"✨ [ĐỒ QUÝ]" :
-                                    ((bestImmTier == 2) ? @"⭐ [+3 CÓ OP]" :
-                                    (bestImmIsMoney ? @"💰 [ZEN]" : @"🎒 [ITEM]")));
-                    ROL_Log(@"[ROLAuto Loot] ⚡ Nhặt tức thì%@ %@ key=%d (%@, dist=%.1f ô)",
-                            inPartyNow ? @"[PT]" : @"", tag, bestImmKey, bestImmLabel ?: (bestImmIsMoney ? @"Zen" : @"Item"), bestImmDist);
-                }
-            } @catch (id ex) {}
-            s_isBotAutoPicking = false;
-            immSent++;
-        }
-    }
-
-    if (outImmediatePicked) *outImmediatePicked = immSent;
-    return wantedCount;
-}
-
-static void runSmartLoot(void *self, bool patrolSelectiveMode) {
-    if (!self) return;
-    ROLSettings *cfg = [ROLSettings shared];
-    if (cfg.lootMode == 2) return; // Đã tắt nhặt đồ
-    
-    // Chỉ nhặt đồ khi đang farm hoặc tuần tra; không nhặt khi đang đi tiếp tế hoặc mua trang bị trong làng
-    if (g_botState == ROLBotStateGoingToNPC || g_botState == ROLBotStateBuyingSupplies ||
-        g_botState == ROLBotStateGoingToGearShop || g_botState == ROLBotStateBuyingGear) return;
-    
-    int curMap = getCurrentMapIndex(self);
-    TileCoord curCoord = getHeroCurrentCoord(self);
-    if (isInsideTownSafezone(curMap, curCoord)) return;
-    
-    configureHelperLootMode(self, patrolSelectiveMode);
-    
-    // 1. Nhặt trực tiếp tức thì Ngọc / Đồ quý / Zen trong tầm tay (khoảng cách & nhịp quét biến thiên ngẫu nhiên mỗi lần, không cố định tần số)
-    static NSTimeInterval s_nextNearbyLootSweepAt = 0;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    ROLHumanPersona lootP = getHumanPersona(cfg);
-    if (now >= s_nextNearbyLootSweepAt) {
-        double loGap = s_cachedInParty ? 0.085 : 0.125;
-        double hiGap = s_cachedInParty ? 0.155 : 0.235;
-        s_nextNearbyLootSweepAt = now + rolHumanAsymRand(loGap, hiGap, lootP.seed ^ arc4random()) * (double)fminf(1.18f, fmaxf(0.84f, lootP.tempoScale));
-        float sweepRange = (s_cachedInParty ? 4.6f : 3.6f) + (float)rolHumanRand(0.0, 0.45);
-        scanGroundDrops(self, curCoord, sweepRange, NULL, NULL, NULL);
-    }
-    
-    // 2. Định kỳ kích hoạt AutoGetItem hỗ trợ gom đồ và Zen xung quanh với chu kỳ bất đối xứng (tránh nhịp cố định 250ms)
-    static NSTimeInterval s_nextAutoGetItemAt = 0;
-    if (now >= s_nextAutoGetItemAt) {
-        double autoLo = s_cachedInParty ? 0.13 : 0.19;
-        double autoHi = s_cachedInParty ? 0.23 : 0.36;
-        s_nextAutoGetItemAt = now + rolHumanAsymRand(autoLo, autoHi, lootP.seed ^ 0xA710u) * (double)fminf(1.20f, fmaxf(0.85f, lootP.tempoScale));
-        if (GameBootstrap_AutoGetItem) {
-            @try {
-                GameBootstrap_AutoGetItem(self);
-            } @catch (id ex) {}
-        }
-    }
 }
 
 // Live Engine Instance
@@ -17382,7 +15928,7 @@ static void *telemetry_server_worker(void *arg) {
                 s_manualGotoActive = NO;
                 cfg.isBotRunning = YES;
                 cfg.autoResumeOnCrash = YES;
-                cfg.enableMuHelper = (cfg.combatMode != 2) ? YES : NO;
+                cfg.enableMuHelper = YES;
                 if (cfg.combatMode == 0 && (cfg.targetSpot.x <= 0 || cfg.targetSpot.y <= 0)) {
                     if (cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0) {
                         cfg.targetSpot = cfg.currentCoord;
@@ -23770,7 +22316,7 @@ static inline void setAutoAttackTarget(void *self, int targetKey, bool lock) {
 }
 
 static void ensureHelperRunning(void *self) {
-    if (!self) return;
+    if (!self || !s_inGameWorldActive) return;
     
     // Tận dụng Helper tối đa theo yêu cầu người dùng ở mọi chế độ farm / tuần tra
     ROLSettings *cfg = [ROLSettings shared];
@@ -23783,28 +22329,38 @@ static void ensureHelperRunning(void *self) {
         return;
     }
     
+    syncFarmerHelperMainSkill(self, cfg);
     if (!isHelperActive(self)) {
         static NSTimeInterval s_lastHelperStartAttempt = 0;
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
         if (now - s_lastHelperStartAttempt < 1.0) return; // Debounce 1.0s tránh spam StartHelper liên tục
         s_lastHelperStartAttempt = now;
         
-        ROL_Log(@"[ROLAuto Helper] Helper is NOT running. Activating via StartHelper & ToggleHelperKey...");
+        if (g_offset_helperConfig && g_off_hlp_attackOn) {
+            void *helper = *(void **)((uintptr_t)self + g_offset_helperConfig);
+            if ((uintptr_t)helper >= 0x100000000) {
+                *(uint8_t *)((uintptr_t)helper + g_off_hlp_attackOn) = 1;
+            }
+        }
+        ROL_Log(@"[ROL MU Helper] Starting native helper.");
         @try {
             if (GameBootstrap_StartHelper) {
                 GameBootstrap_StartHelper(self);
-            }
-            if (GameBootstrap_ToggleHelperKey && !isHelperActive(self)) {
+            } else if (GameBootstrap_ToggleHelperKey) {
                 GameBootstrap_ToggleHelperKey(self);
             }
-            if (GameBootstrap_set_HelperActive) {
-                GameBootstrap_set_HelperActive(self, true);
-            }
-            if (g_offset_helperActive > 0) *(uint8_t *)((uintptr_t)self + g_offset_helperActive) = 1;
         } @catch (id ex) {
             ROL_Log(@"[ROLAuto Helper] Exception activating helper: %@", ex);
         }
     }
+}
+
+static bool runNativeHelperAtPatrolSpot(void *self, void *player) {
+    ensureHelperRunning(self);
+    if (!isHelperActive(self)) return false;
+    return (g_offset_pendingPickup && *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) >= 0) ||
+           (g_offset_helperTarget && *(int32_t *)((uintptr_t)self + g_offset_helperTarget) >= 0) ||
+           (player && PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
 }
 
 static void ensureHelperStoppedKeepTarget(void *self) {
@@ -25714,7 +24270,7 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         ROLSettings *cfg = [ROLSettings shared];
         
         // Tab Segmented Control (5 Tab hoàn chỉnh: Điều khiển, Lộ trình & Tuần tra, Nhặt đồ, PK & Party, Proxy & Cụm)
-        _segTab = [[UISegmentedControl alloc] initWithItems:@[@"⚙️ ĐIỀU KHIỂN", @"🗺️ LỘ TRÌNH & TUẦN TRA", @"🎒 NHẶT ĐỒ", @"⚔️ PK & PARTY", @"🌐 PROXY & CỤM"]];
+        _segTab = [[UISegmentedControl alloc] initWithItems:@[@"⚙️ ĐIỀU KHIỂN", @"🗺️ LỘ TRÌNH & TUẦN TRA", @"MU HELPER", @"🤝 PARTY", @"🌐 PROXY & CỤM"]];
         _segTab.frame = CGRectMake(10, 34, w - 20, 24);
         _segTab.selectedSegmentIndex = 0;
         [_segTab setTitleTextAttributes:@{NSFontAttributeName:[UIFont boldSystemFontOfSize:8.0],
@@ -26043,8 +24599,9 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
                 cfg.smartFreeServerEnabled = YES;
             }
             [cfg save];
+            invalidateOwnedSkillScan();
             self.statusLabel.text = val
-                ? @"🌾 Farmer BẬT: Random Sv Free & tự nghỉ"
+                ? @"🌾 Farmer BẬT: Tự chọn server và kỹ năng MU Helper"
                 : @"👑 Non-Farmer: Chỉ 1 Sv & không tự nghỉ";
         };
         [_viewTabMain addSubview:_cbIsFarmer];
@@ -26490,286 +25047,14 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         [_toggleRunBtnPatrol addTarget:self action:@selector(toggleBotRunning) forControlEvents:UIControlEventTouchUpInside];
         [_viewTabPatrol addSubview:_toggleRunBtnPatrol];
         
-        // ==============================================================================
-        // TAB 3: BỘ LỌC NHẶT ĐỒ (LOOT FILTER) (_viewTabLoot)
-        // ==============================================================================
-        
-        UILabel *lootModeHeader = [[UILabel alloc] initWithFrame:CGRectMake(10, 2, w - 20, 14)];
-        lootModeHeader.text = @"🎯 CHẾ ĐỘ NHẶT ĐỒ (LOOT MODE):";
-        lootModeHeader.textColor = [UIColor colorWithRed:0.08 green:0.12 blue:0.22 alpha:1.0];
-        lootModeHeader.font = [UIFont boldSystemFontOfSize:9.5];
-        [_viewTabLoot addSubview:lootModeHeader];
-        
-        _segLootMode = [[UISegmentedControl alloc] initWithItems:@[@"🎯 Bộ Lọc Auto Tweak", @"🎮 Theo Game Helper", @"🚫 Tắt Nhặt"]];
-        _segLootMode.frame = CGRectMake(10, 18, w - 20, 24);
-        _segLootMode.selectedSegmentIndex = cfg.lootMode;
-        [_segLootMode setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:9.0 weight:UIFontWeightMedium]} forState:UIControlStateNormal];
-        [_segLootMode addTarget:self action:@selector(lootModeChanged:) forControlEvents:UIControlEventValueChanged];
-        [_viewTabLoot addSubview:_segLootMode];
-        
-        // Cột Trái Tab 3: Đồ Quý & Tiền Tệ (Mặc định Bật)
-        UILabel *lootPreciousHeader = [[UILabel alloc] initWithFrame:CGRectMake(colLeftX, 46, colW, 14)];
-        lootPreciousHeader.text = @"💎 ĐỒ QUÝ & TIỀN TỆ (MẶC ĐỊNH BẬT):";
-        lootPreciousHeader.textColor = [UIColor colorWithRed:0.08 green:0.12 blue:0.22 alpha:1.0];
-        lootPreciousHeader.font = [UIFont boldSystemFontOfSize:9.0];
-        [_viewTabLoot addSubview:lootPreciousHeader];
-        
-        CGFloat lootLeftY = 63;
-        CGFloat lootCbH = 17;
-        CGFloat lootGap = 4;
-        
-        _cbLootJewels = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colLeftX, lootLeftY, colW, lootCbH)
-                                                     title:@"💎 Ngọc & Hộp (Bless/Soul/Chaos/Box)"
-                                                   checked:cfg.lootJewels];
-        _cbLootJewels.onChanged = ^(BOOL val) { cfg.lootJewels = val; [cfg save]; };
-        [_viewTabLoot addSubview:_cbLootJewels];
-        lootLeftY += lootCbH + lootGap;
-        
-        _cbLootExcellent = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colLeftX, lootLeftY, colW, lootCbH)
-                                                        title:@"✨ Đồ Hoàn Hảo (Excellent / Xanh lá)"
-                                                      checked:cfg.lootExcellent];
-        _cbLootExcellent.onChanged = ^(BOOL val) { cfg.lootExcellent = val; [cfg save]; };
-        [_viewTabLoot addSubview:_cbLootExcellent];
-        lootLeftY += lootCbH + lootGap;
-        
-        _cbLootAncient = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colLeftX, lootLeftY, colW, lootCbH)
-                                                      title:@"🏛️ Đồ Thần (Ancient / Set xanh lam)"
-                                                    checked:cfg.lootAncient];
-        _cbLootAncient.onChanged = ^(BOOL val) { cfg.lootAncient = val; [cfg save]; };
-        [_viewTabLoot addSubview:_cbLootAncient];
-        lootLeftY += lootCbH + lootGap;
-        
-        _cbLootZen = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colLeftX, lootLeftY, colW, lootCbH)
-                                                  title:@"💰 Tiền Zen rơi trên đất"
-                                                checked:cfg.lootZen];
-        _cbLootZen.onChanged = ^(BOOL val) { cfg.lootZen = val; [cfg save]; };
-        [_viewTabLoot addSubview:_cbLootZen];
-        lootLeftY += lootCbH + lootGap;
-        
-        _cbLootQuest = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colLeftX, lootLeftY, colW, lootCbH)
-                                                    title:@"📜 Đồ Nhiệm Vụ & Vé Event (BC/DV/Kalima)"
-                                                  checked:cfg.lootQuest];
-        _cbLootQuest.onChanged = ^(BOOL val) { cfg.lootQuest = val; [cfg save]; };
-        [_viewTabLoot addSubview:_cbLootQuest];
-        lootLeftY += lootCbH + lootGap;
-        
-        _cbAutoUpgradeGear = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colLeftX, lootLeftY, colW, lootCbH)
-                                                         title:@"🛡️ Tự nhặt & Mặc đồ tốt hơn đồ cũ"
-                                                       checked:cfg.autoUpgradeGear];
-        _cbAutoUpgradeGear.onChanged = ^(BOOL val) {
-            cfg.autoUpgradeGear = val;
-            [cfg save];
-            ROL_Log(@"[ROLAuto] Tự nhặt & nâng cấp trang bị: %@", val ? @"BẬT" : @"TẮT");
-        };
-        [_viewTabLoot addSubview:_cbAutoUpgradeGear];
-        
-        // Cột Phải Tab 3: Tùy Chọn & Khóa Chặn Đồ Trắng
-        UILabel *lootExtraHeader = [[UILabel alloc] initWithFrame:CGRectMake(colRightX, 46, colW, 14)];
-        lootExtraHeader.text = @"🛡️ TÙY CHỌN & BẢO VỆ TÚI ĐỒ:";
-        lootExtraHeader.textColor = [UIColor colorWithRed:0.75 green:0.40 blue:0.05 alpha:1.0];
-        lootExtraHeader.font = [UIFont boldSystemFontOfSize:9.0];
-        [_viewTabLoot addSubview:lootExtraHeader];
-        
-        CGFloat lootRightY = 63;
-        
-        _cbLootBlockWhite = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colRightX, lootRightY, colW, lootCbH)
-                                                         title:@"🚫 CHẶN TUYỆT ĐỐI ĐỒ TRẮNG (RÁC)"
-                                                       checked:cfg.lootBlockWhite];
-        _cbLootBlockWhite.onChanged = ^(BOOL val) {
-            cfg.lootBlockWhite = val;
-            [cfg save];
-            ROL_Log(@"[ROLAuto] Chặn đồ trắng rác: %@", val ? @"BẬT" : @"TẮT");
-        };
-        [_viewTabLoot addSubview:_cbLootBlockWhite];
-        lootRightY += lootCbH + lootGap;
-        
-        _cbLootLevel3LuckOpt = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colRightX, lootRightY, colW, lootCbH)
-                                                           title:@"⭐ Nhặt Đồ +3 có May Mắn & Opt"
-                                                         checked:cfg.lootLevel3LuckOpt];
-        _cbLootLevel3LuckOpt.onChanged = ^(BOOL val) { cfg.lootLevel3LuckOpt = val; [cfg save]; };
-        [_viewTabLoot addSubview:_cbLootLevel3LuckOpt];
-        lootRightY += lootCbH + lootGap;
-        
-        _cbLootArrows = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colRightX, lootRightY, colW, lootCbH)
-                                                     title:@"🏹 Đạn Tên Cung & Nỏ (Arrow / Bolt)"
-                                                   checked:cfg.lootArrows];
-        _cbLootArrows.onChanged = ^(BOOL val) { cfg.lootArrows = val; [cfg save]; };
-        [_viewTabLoot addSubview:_cbLootArrows];
-        lootRightY += lootCbH + lootGap;
-        
-        _cbAutoMixJewels = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colRightX, lootRightY, colW, lootCbH)
-                                                        title:@"💎 Tự Nén Ngọc (>= 10 viên)"
-                                                      checked:cfg.autoMixJewelsEnabled];
-        _cbAutoMixJewels.onChanged = ^(BOOL val) { cfg.autoMixJewelsEnabled = val; [cfg save]; };
-        [_viewTabLoot addSubview:_cbAutoMixJewels];
-        lootRightY += lootCbH + lootGap;
-        
-        _cbAutoCleanJunk = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colRightX, lootRightY, colW, lootCbH)
-                                                        title:@"🗑️ Tự bán đồ rác trắng khi túi đầy"
-                                                      checked:cfg.autoCleanJunk];
-        _cbAutoCleanJunk.onChanged = ^(BOOL val) {
-            cfg.autoCleanJunk = val;
-            [cfg save];
-            ROL_Log(@"[ROLAuto] Tự bán đồ rác trắng tại NPC: %@", val ? @"BẬT" : @"TẮT");
-        };
-        [_viewTabLoot addSubview:_cbAutoCleanJunk];
-        
-        // Hộp Cấu Hình Từ Khóa Nhặt Thêm (Custom Keywords - Hỗ trợ tên rút gọn / sách phép / ngọc skill)
-        UIView *keywordBox = [[UIView alloc] initWithFrame:CGRectMake(10, 168, w - 20, 80)];
-        keywordBox.backgroundColor = [UIColor whiteColor];
-        keywordBox.layer.cornerRadius = 6.0;
-        keywordBox.layer.borderWidth = 1.0;
-        keywordBox.layer.borderColor = [UIColor colorWithRed:0.85 green:0.88 blue:0.92 alpha:1.0].CGColor;
-        [_viewTabLoot addSubview:keywordBox];
-        
-        UILabel *kwTitle = [[UILabel alloc] initWithFrame:CGRectMake(8, 4, w - 20 - 105, 14)];
-        kwTitle.text = @"📝 TỪ KHÓA TỰ ĐẶT (Sách phép, Ngọc Skill, Đồ nhiệm vụ - Tên rút gọn):";
-        kwTitle.textColor = [UIColor colorWithRed:0.10 green:0.38 blue:0.75 alpha:1.0];
-        kwTitle.font = [UIFont boldSystemFontOfSize:8.0];
-        [keywordBox addSubview:kwTitle];
-        
-        _btnEditKeywords = [UIButton buttonWithType:UIButtonTypeSystem];
-        _btnEditKeywords.frame = CGRectMake(w - 20 - 95, 4, 87, 20);
-        _btnEditKeywords.backgroundColor = [UIColor colorWithRed:0.15 green:0.45 blue:0.85 alpha:1.0];
-        _btnEditKeywords.layer.cornerRadius = 4.0;
-        [_btnEditKeywords setTitle:@"✏️ Chỉnh sửa" forState:UIControlStateNormal];
-        [_btnEditKeywords setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        _btnEditKeywords.titleLabel.font = [UIFont boldSystemFontOfSize:9.0];
-        [_btnEditKeywords addTarget:self action:@selector(editKeywordsTapped) forControlEvents:UIControlEventTouchUpInside];
-        [keywordBox addSubview:_btnEditKeywords];
-        
-        _lblKeywordsPreview = [[UILabel alloc] initWithFrame:CGRectMake(8, 22, w - 20 - 16, 52)];
-        _lblKeywordsPreview.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
-        _lblKeywordsPreview.textColor = [UIColor colorWithRed:0.20 green:0.25 blue:0.35 alpha:1.0];
-        _lblKeywordsPreview.numberOfLines = 3;
-        [keywordBox addSubview:_lblKeywordsPreview];
-        [self updateKeywordsPreview];
-        
-        CGFloat pBtnW = floor((w - 26) / 2.0);
-        UIButton *btnFarmerPreset = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnFarmerPreset.frame = CGRectMake(10, 250, pBtnW, 22);
-        btnFarmerPreset.backgroundColor = [UIColor colorWithRed:0.16 green:0.55 blue:0.32 alpha:1.0];
-        btnFarmerPreset.layer.cornerRadius = 4.0;
-        [btnFarmerPreset setTitle:@"🌾 Farmer (Chỉ tên + Đồ quý)" forState:UIControlStateNormal];
-        [btnFarmerPreset setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        btnFarmerPreset.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
-        [btnFarmerPreset addTarget:self action:@selector(farmerModePresetTapped) forControlEvents:UIControlEventTouchUpInside];
-        [_viewTabLoot addSubview:btnFarmerPreset];
+        UILabel *helperNote = [[UILabel alloc] initWithFrame:CGRectMake(10, 4, w - 20, 78)];
+        helperNote.numberOfLines = 0;
+        helperNote.font = [UIFont systemFontOfSize:11.0];
+        helperNote.textColor = [UIColor colorWithRed:0.08 green:0.12 blue:0.22 alpha:1.0];
+        helperNote.text = @"MU Helper trong game phụ trách đánh và nhặt đồ. Mở cài đặt MU Helper để chọn đồ cần nhặt. "
+                          @"Khi bật Farmer, ROLAutoIOS tự chọn kỹ năng chính.";
+        [_viewTabLoot addSubview:helperNote];
 
-        UIButton *btnAutoGrassPreset = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnAutoGrassPreset.frame = CGRectMake(10 + pBtnW + 6, 250, pBtnW, 22);
-        btnAutoGrassPreset.backgroundColor = [UIColor colorWithRed:0.25 green:0.42 blue:0.68 alpha:1.0];
-        btnAutoGrassPreset.layer.cornerRadius = 4.0;
-        [btnAutoGrassPreset setTitle:@"🌿 Auto Cỏ Lv cao (Ko nhặt/Zen)" forState:UIControlStateNormal];
-        [btnAutoGrassPreset setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        btnAutoGrassPreset.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
-        [btnAutoGrassPreset addTarget:self action:@selector(autoGrassPresetTapped) forControlEvents:UIControlEventTouchUpInside];
-        [_viewTabLoot addSubview:btnAutoGrassPreset];
-        
-        // ==============================================================================
-        // TAB 4: PK BẢO VỆ BÃI (CHỮ TRẮNG) & TỰ ĐỘNG PARTY (_viewTabPkParty)
-        // ==============================================================================
-        
-        // === CỘT TRÁI TAB 4: PK BẢO VỆ BÃI & TRẢ THÙ (CHỮ TRẮNG) ===
-        UIView *pkCard = [[UIView alloc] initWithFrame:CGRectMake(colLeftX, 2, colW, 266)];
-        pkCard.backgroundColor = [UIColor whiteColor];
-        pkCard.layer.cornerRadius = 6.0;
-        pkCard.layer.borderWidth = 1.0;
-        pkCard.layer.borderColor = [UIColor colorWithRed:0.85 green:0.88 blue:0.92 alpha:1.0].CGColor;
-        [_viewTabPkParty addSubview:pkCard];
-        
-        UILabel *pkTitle = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, colW - 16, 15)];
-        pkTitle.text = @"⚔️ PK BẢO VỆ BÃI (CHỮ TRẮNG):";
-        pkTitle.textColor = [UIColor colorWithRed:0.08 green:0.12 blue:0.22 alpha:1.0];
-        pkTitle.font = [UIFont boldSystemFontOfSize:9.5];
-        [pkCard addSubview:pkTitle];
-        
-        UIView *pkStatusBox = [[UIView alloc] initWithFrame:CGRectMake(8, 24, colW - 16, 26)];
-        pkStatusBox.backgroundColor = [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:1.0];
-        pkStatusBox.layer.cornerRadius = 4.0;
-        pkStatusBox.layer.borderWidth = 1.0;
-        pkStatusBox.layer.borderColor = [UIColor colorWithRed:0.88 green:0.91 blue:0.95 alpha:1.0].CGColor;
-        [pkCard addSubview:pkStatusBox];
-        
-        _lblPkSafetyStatus = [[UILabel alloc] initWithFrame:CGRectMake(4, 2, colW - 24, 22)];
-        _lblPkSafetyStatus.font = [UIFont boldSystemFontOfSize:8.0];
-        _lblPkSafetyStatus.numberOfLines = 2;
-        _lblPkSafetyStatus.text = @"🛡️ Đang kiểm tra trạng thái PK...";
-        [pkStatusBox addSubview:_lblPkSafetyStatus];
-        
-        _cbPkAntiKs = [[ROLCheckbox alloc] initWithFrame:CGRectMake(8, 54, colW - 16, 17)
-                                                   title:@"Chống KS bãi (Đứng KS > T giây)"
-                                                 checked:cfg.pkAntiKsEnabled];
-        _cbPkAntiKs.onChanged = ^(BOOL val) {
-            cfg.pkAntiKsEnabled = val;
-            [cfg save];
-            ROL_Log(@"[ROLAuto PK] Chống KS bãi: %@", val ? @"BẬT" : @"TẮT");
-        };
-        [pkCard addSubview:_cbPkAntiKs];
-        
-        // Ngưỡng thời gian bị KS: 15s, 30s, 60s, 120s
-        UILabel *ksLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 73, 75, 18)];
-        ksLbl.text = @"Thời gian KS:";
-        ksLbl.textColor = [UIColor colorWithRed:0.25 green:0.32 blue:0.42 alpha:1.0];
-        ksLbl.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightMedium];
-        [pkCard addSubview:ksLbl];
-        
-        _segKsThreshold = [[UISegmentedControl alloc] initWithItems:@[@"15s", @"30s", @"60s", @"120s"]];
-        _segKsThreshold.frame = CGRectMake(85, 73, colW - 93, 18);
-        if (cfg.pkKsTimeThreshold <= 15) _segKsThreshold.selectedSegmentIndex = 0;
-        else if (cfg.pkKsTimeThreshold <= 30) _segKsThreshold.selectedSegmentIndex = 1;
-        else if (cfg.pkKsTimeThreshold <= 60) _segKsThreshold.selectedSegmentIndex = 2;
-        else _segKsThreshold.selectedSegmentIndex = 3;
-        [_segKsThreshold setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:7.5]} forState:UIControlStateNormal];
-        [_segKsThreshold addTarget:self action:@selector(ksThresholdChanged:) forControlEvents:UIControlEventValueChanged];
-        [pkCard addSubview:_segKsThreshold];
-        
-        _cbPkRevenge = [[ROLCheckbox alloc] initWithFrame:CGRectMake(8, 95, colW - 16, 17)
-                                                    title:@"Tự trả thù kẻ đã giết mình"
-                                                  checked:cfg.pkRevengeEnabled];
-        _cbPkRevenge.onChanged = ^(BOOL val) {
-            cfg.pkRevengeEnabled = val;
-            [cfg save];
-            ROL_Log(@"[ROLAuto PK] Trả thù kẻ giết mình: %@", val ? @"BẬT" : @"TẮT");
-        };
-        [pkCard addSubview:_cbPkRevenge];
-        
-        _lblLastKiller = [[UILabel alloc] initWithFrame:CGRectMake(24, 113, colW - 32, 14)];
-        _lblLastKiller.textColor = [UIColor colorWithRed:0.75 green:0.25 blue:0.15 alpha:1.0];
-        _lblLastKiller.font = [UIFont systemFontOfSize:7.5 weight:UIFontWeightMedium];
-        _lblLastKiller.text = [NSString stringWithFormat:@"Kẻ thù gần nhất: %@", cfg.lastKillerName.length > 0 ? cfg.lastKillerName : @"Chưa có"];
-        [pkCard addSubview:_lblLastKiller];
-        
-        _cbPkBlacklist = [[ROLCheckbox alloc] initWithFrame:CGRectMake(8, 130, colW - 16, 17)
-                                                      title:@"PK theo danh sách thù địch"
-                                                    checked:cfg.pkBlacklistEnabled];
-        _cbPkBlacklist.onChanged = ^(BOOL val) {
-            cfg.pkBlacklistEnabled = val;
-            [cfg save];
-            ROL_Log(@"[ROLAuto PK] PK theo danh sách thù địch: %@", val ? @"BẬT" : @"TẮT");
-        };
-        [pkCard addSubview:_cbPkBlacklist];
-        
-        _btnEditBlacklist = [UIButton buttonWithType:UIButtonTypeSystem];
-        _btnEditBlacklist.frame = CGRectMake(8, 150, colW - 16, 22);
-        _btnEditBlacklist.backgroundColor = [UIColor colorWithRed:0.15 green:0.45 blue:0.85 alpha:1.0];
-        _btnEditBlacklist.layer.cornerRadius = 4.0;
-        [_btnEditBlacklist setTitle:@"✏️ SỬA DANH SÁCH THÙ ĐỊCH" forState:UIControlStateNormal];
-        [_btnEditBlacklist setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        _btnEditBlacklist.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
-        [_btnEditBlacklist addTarget:self action:@selector(editBlacklistTapped) forControlEvents:UIControlEventTouchUpInside];
-        [pkCard addSubview:_btnEditBlacklist];
-        
-        _lblBlacklistPreview = [[UILabel alloc] initWithFrame:CGRectMake(8, 176, colW - 16, 82)];
-        _lblBlacklistPreview.backgroundColor = [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:1.0];
-        _lblBlacklistPreview.layer.cornerRadius = 4.0;
-        _lblBlacklistPreview.layer.borderWidth = 1.0;
-        _lblBlacklistPreview.layer.borderColor = [UIColor colorWithRed:0.88 green:0.91 blue:0.95 alpha:1.0].CGColor;
-        _lblBlacklistPreview.font = [UIFont systemFontOfSize:7.5];
-        _lblBlacklistPreview.textColor = [UIColor colorWithRed:0.25 green:0.32 blue:0.42 alpha:1.0];
-        _lblBlacklistPreview.numberOfLines = 5;
-        [pkCard addSubview:_lblBlacklistPreview];
-        
         // === CỘT PHẢI TAB 4: TỰ ĐỘNG PARTY & ĐỒNG ĐỘI CỤM ===
         UIView *partyCard = [[UIView alloc] initWithFrame:CGRectMake(colRightX, 2, colW, 266)];
         partyCard.backgroundColor = [UIColor whiteColor];
@@ -27414,7 +25699,7 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
 - (void)activatePatrolModeTapped {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.combatMode = 2; // Kích hoạt Chế độ Tuần tra đa điểm
-    cfg.enableMuHelper = NO;
+    cfg.enableMuHelper = YES;
     if (cfg.combatMode == 2) {
         syncFarmerSupplyProfileForLevel(cfg, false);
     }
@@ -28536,7 +26821,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)combatModeChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.combatMode = seg.selectedSegmentIndex;
-    cfg.enableMuHelper = (cfg.combatMode != 2) ? YES : NO;
+    cfg.enableMuHelper = YES;
     if (isStationaryHighLevelFarmer(cfg)) {
         cfg.autoReloginEnabled = NO;
         updateStationaryProtection(cfg);
@@ -28628,7 +26913,6 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.farmerModeEnabled = YES;
     cfg.highLevelGrassAuto = NO;
-    cfg.buyHp = NO;
     cfg.buyMp = NO;
     cfg.buyArrows = YES;
     cfg.lootMode = 0;
@@ -28644,7 +26928,8 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     [cfg save];
     [self syncAllControlStates];
     [self updateLiveInfo];
-    _statusLabel.text = [NSString stringWithFormat:@"🌾 Farmer Lv%ld: Tắt HP/MP (tiết kiệm Zen), Cung max %d hộp!", (long)cfg.heroLevel, cfg.arrowQuantity];
+    _statusLabel.text = [NSString stringWithFormat:@"🌾 Farmer Lv%ld: mua HP %@, mua MP %@, tối đa %d hộp tên.",
+                         (long)cfg.heroLevel, cfg.buyHp ? @"BẬT" : @"TẮT", cfg.buyMp ? @"BẬT" : @"TẮT", cfg.arrowQuantity];
     ROL_Log(@"[ROLAuto Preset] 🌾 Áp dụng cấu hình Farmer Lv%ld (buyHp=%d/%d, buyMp=%d/%d, buyArrows=%d/%d)",
             (long)cfg.heroLevel, cfg.buyHp, cfg.hpQuantity, cfg.buyMp, cfg.mpQuantity, cfg.buyArrows, cfg.arrowQuantity);
 }
@@ -29000,7 +27285,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         clearManualInteractionState();
         s_manualGotoActive = NO;
         // Chế độ đa điểm (Mode 2) tự quản lý di chuyển + xả skill mượt mà không để Helper tranh quyền; Mode 0/1 bật Helper
-        cfg.enableMuHelper = (cfg.combatMode != 2) ? YES : NO;
+        cfg.enableMuHelper = YES;
         if (cfg.combatMode == 2 && g_bootstrapInstance) {
             ensureHelperStopped(g_bootstrapInstance);
         }
@@ -29404,7 +27689,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     if (cfg.isBotRunning) {
         clearManualInteractionState();
         s_manualGotoActive = NO;
-        cfg.enableMuHelper = (cfg.combatMode != 2) ? YES : NO;
+        cfg.enableMuHelper = YES;
         if (cfg.combatMode == 2 && g_bootstrapInstance) {
             ensureHelperStopped(g_bootstrapInstance);
         }
@@ -30412,12 +28697,7 @@ static void hook_GameBootstrap_OnDestroy(void *self) {
     }
 }
 
-// ==============================================================================
-// 1.4 SMART WHITE-NAME PK (SELF-DEFENSE & RETALIATION) & PARTY COORDINATOR
-// ==============================================================================
-static inline float getNaturalAttackInterval(void *bootstrap);
-
-static void runSmartPkAndPartyCoordinator(void *bootstrap) {
+static void syncNativeHelperParty(void *bootstrap) {
     if (!bootstrap) return;
     if (!g_loginClient) g_loginClient = getLoginClient(bootstrap);
     if (!g_loginClient) return;
@@ -30431,322 +28711,6 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
     cfg.heroPkCount = heroPkCount;
     cfg.heroPkLevel = heroPkLevel;
 
-    static int s_casualPkActiveKey = -1;
-    static NSTimeInterval s_casualPkEndAt = 0;
-    static NSTimeInterval s_nextCasualPkAt = 0;
-    static uint32_t s_casualPkPersonaEpoch = 0;
-    static int s_casualPkSpotKey = -1;
-    static NSTimeInterval s_casualPkNoticeUntil = 0;
-    static NSString *s_lastCasualPkTargetName = nil;
-    static NSTimeInterval s_lastCasualPkTargetTime = 0;
-
-    // Đang giao dịch, dọn shop, Q150 hoặc nhân vật quá yếu (< Lv20 chưa phải farmer): tạm ngưng PK
-    if (g_autoTradeActive || g_botState != ROLBotStateFarming || cfg.heroLevel < 20) {
-        s_casualPkActiveKey = -1;
-        s_casualPkEndAt = 0;
-        if (g_pkEngaged) {
-            g_pkEngaged = NO;
-            g_currentPkTargetIdx = -1;
-            g_ksPlayerStartTime = 0;
-            g_lastPotentialKsPlayerIdx = -1;
-            if (GameBootstrap_AimLockPlayer) GameBootstrap_AimLockPlayer(bootstrap, -1, false);
-            if (g_offset_cfgPkHold) *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = false;
-            if (GameBootstrap_ReleaseAttackLock) GameBootstrap_ReleaseAttackLock(bootstrap);
-        }
-        return;
-    }
-
-    // ĐIỀU KIỆN TIÊN QUYẾT BẢO VỆ CHỮ TRẮNG TUYỆT ĐỐI (ZERO RED NAME GUARANTEE):
-    // Bản thân BẮT BUỘC PHẢI CHỮ TRẮNG (heroPkCount == 0 && heroPkLevel <= 3).
-    // Nếu heroPkCount > 0 hoặc heroPkLevel > 3 (đã hạ gục 1 người hoặc bị cam/đỏ):
-    // LẬP TỨC KHÓA TOÀN BỘ CHỨC NĂNG PK, DỪNG MỌI HÀNH VI TẤN CÔNG NGƯỜI CHƠI!
-    BOOL isWhiteName = (heroPkCount == 0 && heroPkLevel <= 3);
-    if (!isWhiteName) {
-        s_casualPkActiveKey = -1;
-        s_casualPkEndAt = 0;
-        if (g_pkEngaged) {
-            g_pkEngaged = NO;
-            g_currentPkTargetIdx = -1;
-            g_ksPlayerStartTime = 0;
-            g_lastPotentialKsPlayerIdx = -1;
-            if (GameBootstrap_AimLockPlayer) GameBootstrap_AimLockPlayer(bootstrap, -1, false);
-            if (g_offset_cfgPkHold) *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = false;
-            if (GameBootstrap_ReleaseAttackLock) GameBootstrap_ReleaseAttackLock(bootstrap);
-            ROL_Log(@"[ROLAuto PK] ⛔ CẢNH BÁO AN TOÀN: Nhân vật đã có mạng PK=%d (Cấp=%d). ĐÃ KHÓA PK TUYỆT ĐỐI ĐỂ GIỮ CHỮ TRẮNG!", heroPkCount, heroPkLevel);
-        }
-    } else {
-        // --- 2. QUÉT VÀ XỬ LÝ MỤC TIÊU PK CHỮ TRẮNG (TỰ VỆ / CHỐNG KS / THI THOẢNG PK NGƯỜI CHƠI & FARMER VỚI NHAU) ---
-        int heroIdx = (MuLoginClient_get_HeroIndex) ? MuLoginClient_get_HeroIndex(g_loginClient) : -1;
-        int chosenTargetIdx = -1;
-        bool chosenIsCasual = false;
-        TileCoord chosenTargetTile = {0, 0};
-        float chosenDistToHero = 999.0f;
-        NSString *chosenTargetReason = nil;
-        NSString *chosenTargetName = nil;
-        double now = [NSDate timeIntervalSinceReferenceDate];
-
-        ROLHumanPersona pkPersona = getHumanPersona(cfg);
-        if (s_casualPkPersonaEpoch != s_humanPersonaEpoch || s_nextCasualPkAt == 0) {
-            s_casualPkPersonaEpoch = s_humanPersonaEpoch;
-            s_casualPkActiveKey = -1;
-            s_casualPkEndAt = 0;
-            s_casualPkSpotKey = -1;
-            s_nextCasualPkAt = now + rolHumanRand(1500.0, 3600.0) * (double)pkPersona.tempoScale;
-        }
-
-        int curMapForPk = getCurrentMapIndex(bootstrap);
-        // KIỂM TRA QUÁI VẬT XUNG QUANH TRƯỚC TIÊN:
-        // Nếu đang có quái xung quanh / quái đang cắn nhân vật -> TUYỆT ĐỐI ưu tiên đánh quái 100%,
-        // KHÔNG ĐƯỢC nhầm mất máu do quái thành người chơi PK ("bỏ quái bắn skill vào vị trí người chơi khác")!
-        int pkMonNear = s_cachedMonstersNear;
-        int pkAtkNear = 0;
-        @try {
-            if (GameBootstrap_HelperMonstersNear) pkMonNear = MAX(pkMonNear, GameBootstrap_HelperMonstersNear(bootstrap));
-            if (GameBootstrap_HelperAttackersNear) pkAtkNear = GameBootstrap_HelperAttackersNear(bootstrap);
-        } @catch (id ex) {}
-        if (pkMonNear == 0) {
-            pkMonNear = scanMonstersNearHero(bootstrap, cfg.currentCoord, 8.5f, NULL, NULL);
-        }
-        bool hasLiveMonstersNear = (pkMonNear > 0 || pkAtkNear > 0);
-
-        bool allowCasualPkScan = (cfg.casualWhitePkEnabled && cfg.isFarmer && !isSuperVipAccount(cfg) &&
-                                  !hasLiveMonstersNear && !isHeroActivelyTakingDamage() &&
-                                  getHeroHpPercent() >= 80.0f &&
-                                  ((s_casualPkActiveKey >= 0 && now < s_casualPkEndAt) || (now >= s_nextCasualPkAt)));
-        if (s_casualPkActiveKey >= 0 && (hasLiveMonstersNear || now >= s_casualPkEndAt || getHeroHpPercent() < 55.0f)) {
-            s_casualPkActiveKey = -1;
-            s_casualPkEndAt = 0;
-            s_nextCasualPkAt = now + rolHumanRand(1800.0, 4200.0) * (double)pkPersona.tempoScale;
-        }
-
-        NSArray *blacklist = (cfg.pkBlacklistNames.length > 0) ? [cfg.pkBlacklistNames componentsSeparatedByString:@","] : @[];
-
-        // Truy xuất NpcManager từ GameBootstrap để quét thực thể người chơi thực tế
-        void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcs) : NULL;
-        void *dict = npcMgr ? *(void **)((uintptr_t)npcMgr + 0x60) : NULL;
-        int count = dict ? *(int *)((uintptr_t)dict + 0x20) : 0;
-        void *entries = dict ? *(void **)((uintptr_t)dict + 0x18) : NULL;
-
-        int casualCandKey = -1;
-        NSString *casualCandName = nil;
-        TileCoord casualCandTile = {0, 0};
-        float casualCandDist = 999.0f;
-
-        if (npcMgr && entries && count > 0 && count <= 3000) {
-            float nearestDist = 999.0f;
-            for (int i = 0; i < count; i++) {
-                uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
-                int hashCode = *(int *)entry;
-                if (hashCode < 0) continue;
-                int key = *(int *)(entry + 8);
-                void *npc = *(void **)(entry + 16);
-                if (!npc) continue;
-
-                // Kiểm tra xem entity có phải là người chơi (Player) và còn sống không
-                if (!NpcManager_IsPlayerIndex || !NpcManager_IsPlayerIndex(npcMgr, key)) continue;
-                if (key == heroIdx) continue;
-                if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, key)) continue;
-
-                // Bỏ qua nếu đang chung Party hoặc cùng Guild (tránh tự đánh vào nhóm đang PT)
-                if (GameBootstrap_InHeroParty && GameBootstrap_InHeroParty(bootstrap, key)) continue;
-                if (GameBootstrap_IsGuildOrAlly && GameBootstrap_IsGuildOrAlly(bootstrap, key)) continue;
-
-                // Lấy tọa độ của người chơi
-                int tx = 0, ty = 0;
-                if (g_offset_npc_tileX > 0 && g_offset_npc_tileY > 0) {
-                    tx = *(int *)((uintptr_t)npc + g_offset_npc_tileX);
-                    ty = *(int *)((uintptr_t)npc + g_offset_npc_tileY);
-                }
-                if (tx <= 0 || ty <= 0) continue;
-                if (curMapForPk >= 0 && isInsideTownSafezone(curMapForPk, (TileCoord){tx, ty})) continue;
-
-                // Khoảng cách tới nhân vật và khoảng cách tới bãi train
-                float distToHero = hypotf((float)(cfg.currentCoord.x - tx), (float)(cfg.currentCoord.y - ty));
-                float distToSpot = hypotf((float)(cfg.targetSpot.x - tx), (float)(cfg.targetSpot.y - ty));
-                if (distToHero > 14.0f && distToSpot > 14.0f) continue;
-
-                // Lấy tên người chơi
-                NSString *pName = nil;
-                void *strObj = NULL;
-                if (NpcManager_TryGetPlayerName && NpcManager_TryGetPlayerName(npcMgr, key, &strObj) && strObj) {
-                    if (p_il2cpp_string_length && p_il2cpp_string_chars) {
-                        int len = p_il2cpp_string_length(strObj);
-                        if (len > 0 && len < 64) {
-                            pName = [NSString stringWithCharacters:p_il2cpp_string_chars(strObj) length:len];
-                        }
-                    }
-                }
-
-                // Bỏ qua bản thân & đối tác trade / pocket buff đang bám theo
-                if (cfg.characterName.length > 0 && pName && [pName localizedCaseInsensitiveCompare:cfg.characterName] == NSOrderedSame) continue;
-                if (s_lastKnownHeroName.length > 0 && pName && [pName localizedCaseInsensitiveCompare:s_lastKnownHeroName] == NSOrderedSame) continue;
-                if (cfg.elfPocketBuffEnabled && cfg.elfFollowTargetName.length > 0 && pName &&
-                    [pName localizedCaseInsensitiveCompare:cfg.elfFollowTargetName] == NSOrderedSame) continue;
-                if (cfg.tradePartnerName.length > 0 && pName &&
-                    [pName localizedCaseInsensitiveCompare:cfg.tradePartnerName] == NSOrderedSame) continue;
-
-                // TRƯỜNG HỢP A: PK THEO DANH SÁCH THÙ ĐỊCH (BLACKLIST)
-                if (cfg.pkBlacklistEnabled && pName) {
-                    for (NSString *blName in blacklist) {
-                        NSString *trimBl = [blName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                        if (trimBl.length > 0 && [pName localizedCaseInsensitiveContainsString:trimBl]) {
-                            chosenTargetIdx = key;
-                            chosenTargetName = pName;
-                            chosenTargetTile = (TileCoord){tx, ty};
-                            chosenDistToHero = distToHero;
-                            chosenTargetReason = [NSString stringWithFormat:@"Danh sách thù địch (%@)", trimBl];
-                            break;
-                        }
-                    }
-                    if (chosenTargetIdx >= 0) break;
-                }
-
-                // TRƯỜNG HỢP B: TRẢ THÙ KẺ ĐÃ GIẾT MÌNH (REVENGE)
-                if (cfg.pkRevengeEnabled && cfg.lastKillerName.length > 0 && pName) {
-                    if ([pName localizedCaseInsensitiveContainsString:cfg.lastKillerName]) {
-                        chosenTargetIdx = key;
-                        chosenTargetName = pName;
-                        chosenTargetTile = (TileCoord){tx, ty};
-                        chosenDistToHero = distToHero;
-                        chosenTargetReason = [NSString stringWithFormat:@"Trả thù kẻ giết mình (%@)", cfg.lastKillerName];
-                        break;
-                    }
-                }
-
-                // TRƯỜNG HỢP C: PHẢN KHÁNG TỰ VỆ KHI BỊ NGƯỜI CHƠI PK THẬT SỰ
-                // BẮT BUỘC xung quanh KHÔNG CÓ QUÁI (tránh nhận nhầm quái đánh mất máu thành người đứng gần PK!),
-                // và đối phương phải ở trong tầm đánh thực tế (<= 6.2 ô) kèm chữ cam/đỏ (pkLvl >= 4) hoặc đứng sát mặt (<= 3.5 ô).
-                int otherPkLvl = (NpcManager_PkLevelOf ? NpcManager_PkLevelOf(npcMgr, key) : 3);
-                if (!hasLiveMonstersNear && (cfg.pkAntiKsEnabled || (cfg.casualWhitePkEnabled && cfg.isFarmer)) &&
-                    isHeroActivelyTakingDamage() && distToHero <= 6.2f && (otherPkLvl >= 4 || distToHero <= 3.5f)) {
-                    if (distToHero < nearestDist) {
-                        nearestDist = distToHero;
-                        if (g_lastPotentialKsPlayerIdx != key) {
-                            g_lastPotentialKsPlayerIdx = key;
-                            g_ksPlayerStartTime = now;
-                        }
-                        if (now - g_ksPlayerStartTime >= 1.8 || g_currentPkTargetIdx == key) {
-                            chosenTargetIdx = key;
-                            chosenTargetName = pName ?: [NSString stringWithFormat:@"Player#%d", key];
-                            chosenTargetTile = (TileCoord){tx, ty};
-                            chosenDistToHero = distToHero;
-                            chosenTargetReason = [NSString stringWithFormat:@"Tự vệ chữ trắng (cách %.1f ô)", distToHero];
-                        }
-                    }
-                }
-
-                // TRƯỜNG HỢP D: THI THOẢNG PK NGƯỜI CHƠI / FARMER KHÁC CHỈ KHI BÃI ĐANG TRỐNG QUÁI (!hasLiveMonstersNear)
-                if (allowCasualPkScan && distToHero <= (isHeroDarkKnightClass(cfg) ? 6.5f : 8.5f)) {
-                    bool recentlyFoughtSame = (s_casualPkActiveKey != key && pName && s_lastCasualPkTargetName &&
-                                               [pName localizedCaseInsensitiveCompare:s_lastCasualPkTargetName] == NSOrderedSame &&
-                                               (now - s_lastCasualPkTargetTime < 300.0));
-                    if (!recentlyFoughtSame && (s_casualPkActiveKey == key || distToHero < casualCandDist)) {
-                        casualCandDist = distToHero;
-                        casualCandKey = key;
-                        casualCandName = pName ?: [NSString stringWithFormat:@"Player#%d", key];
-                        casualCandTile = (TileCoord){tx, ty};
-                        if (s_casualPkActiveKey == key) break;
-                    }
-                }
-            }
-        }
-
-        if (chosenTargetIdx < 0 && allowCasualPkScan && casualCandKey >= 0) {
-            if (s_casualPkActiveKey == casualCandKey && now < s_casualPkEndAt) {
-                chosenTargetIdx = casualCandKey;
-                chosenTargetName = casualCandName;
-                chosenTargetTile = casualCandTile;
-                chosenDistToHero = casualCandDist;
-                chosenIsCasual = true;
-                chosenTargetReason = [NSString stringWithFormat:@"PK giải trí chữ trắng vs %@ (cách %.1f ô)", casualCandName, casualCandDist];
-            } else if (s_casualPkActiveKey < 0) {
-                // Giả lập phản xạ quan sát 2.0-5.0s trước khi ra đòn (tránh khóa ngay lập tức như bot)
-                if (s_casualPkSpotKey != casualCandKey) {
-                    s_casualPkSpotKey = casualCandKey;
-                    s_casualPkNoticeUntil = now + rolHumanRand(2.0, 5.0);
-                } else if (now >= s_casualPkNoticeUntil) {
-                    s_casualPkSpotKey = -1;
-                    uint32_t rollProb = (pkPersona.archetype == ROLArchetypeCautiousKiter) ? 14u : 22u;
-                    if (!hasLiveMonstersNear && arc4random_uniform(100) < rollProb) {
-                        double clashDur = rolHumanRand(3.2, 5.5);
-                        s_casualPkActiveKey = casualCandKey;
-                        s_casualPkEndAt = now + clashDur;
-                        s_lastCasualPkTargetName = casualCandName;
-                        s_lastCasualPkTargetTime = now;
-                        s_casualWhitePkCount++;
-                        chosenTargetIdx = casualCandKey;
-                        chosenTargetName = casualCandName;
-                        chosenTargetTile = casualCandTile;
-                        chosenDistToHero = casualCandDist;
-                        chosenIsCasual = true;
-                        chosenTargetReason = [NSString stringWithFormat:@"PK chữ trắng %.0fs vs %@", clashDur, casualCandName];
-                        recordRolFarmEvent([NSString stringWithFormat:@"⚔️ PK chữ trắng thử sức [%@]", casualCandName]);
-                    } else {
-                        // Bỏ qua tự nhiên như người chơi thật, đợi 25-55 phút sau xét lại
-                        s_nextCasualPkAt = now + rolHumanRand(1500.0, 3300.0) * (double)pkPersona.tempoScale;
-                    }
-                }
-            }
-        }
-
-        static NSTimeInterval s_pkEngageStartTime = 0;
-        static NSTimeInterval s_nextPkSwingAt = 0;
-        if (chosenTargetIdx >= 0) {
-            if (!g_pkEngaged || g_currentPkTargetIdx != chosenTargetIdx) {
-                s_pkEngageStartTime = now;
-                s_nextPkSwingAt = 0;
-            }
-            // Nếu có quái xuất hiện hoặc hết thời gian giao tranh -> nhả PK ngay lập tức để quay sang diệt quái!
-            bool isExplicitRevengeOrBl = (chosenTargetReason && ([chosenTargetReason hasPrefix:@"Danh sách"] || [chosenTargetReason hasPrefix:@"Trả thù"]));
-            if ((!isExplicitRevengeOrBl && hasLiveMonstersNear) ||
-                (!chosenIsCasual && (now - s_pkEngageStartTime > 5.0) && !isHeroActivelyTakingDamage())) {
-                chosenTargetIdx = -1;
-            }
-        }
-        if (chosenTargetIdx >= 0) {
-            g_pkEngaged = YES;
-            g_currentPkTargetIdx = chosenTargetIdx;
-            if (g_offset_cfgPkHold) *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = true;
-            if (GameBootstrap_AimLockPlayer) GameBootstrap_AimLockPlayer(bootstrap, chosenTargetIdx, true);
-            float maxPkRange = isHeroDarkKnightClass(cfg) ? 2.2f : fmaxf(3.0f, getHeroClassAttackRange());
-            if (chosenTargetTile.x > 0 && chosenTargetTile.y > 0 && chosenDistToHero > maxPkRange) {
-                stepTowardsTarget(bootstrap, cfg.currentCoord, chosenTargetTile);
-            }
-            if (GameBootstrap_TickPkAuto) GameBootstrap_TickPkAuto(bootstrap);
-            if (now >= s_nextPkSwingAt) {
-                s_nextPkSwingAt = now + (double)getNaturalAttackInterval(bootstrap);
-                if (GameBootstrap_TryCastBattleSkill) GameBootstrap_TryCastBattleSkill(bootstrap, false);
-                if (GameBootstrap_RightButtonCast) GameBootstrap_RightButtonCast(bootstrap);
-                emitCorrelatedHumanInput(0, (float)(chosenTargetTile.x - cfg.currentCoord.x), (float)(chosenTargetTile.y - cfg.currentCoord.y));
-            }
-
-            g_statusText = [NSString stringWithFormat:@"⚔️ [PK Chữ Trắng] %@", chosenTargetReason];
-            static double s_lastPkLog = 0;
-            if (now - s_lastPkLog >= 3.0) {
-                s_lastPkLog = now;
-                ROL_Log(@"[ROLAuto PK] ⚔️ Đang PK người chơi index %d (%@) - Lý do: %@ (Hero PK=%d/Cấp=%d)",
-                        chosenTargetIdx, chosenTargetName ?: @"?", chosenTargetReason, heroPkCount, heroPkLevel);
-            }
-        } else {
-            // Không còn mục tiêu PK nào -> Tắt chế độ PK và quay lại farm quái bình thường
-            if (g_pkEngaged) {
-                if (s_casualPkActiveKey >= 0) {
-                    s_casualPkActiveKey = -1;
-                    s_casualPkEndAt = 0;
-                    s_nextCasualPkAt = now + rolHumanRand(1080.0, 2700.0) * (double)pkPersona.tempoScale;
-                }
-                g_pkEngaged = NO;
-                g_currentPkTargetIdx = -1;
-                g_ksPlayerStartTime = 0;
-                g_lastPotentialKsPlayerIdx = -1;
-                if (g_offset_cfgPkHold) *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = false;
-                if (GameBootstrap_AimLockPlayer) GameBootstrap_AimLockPlayer(bootstrap, -1, false);
-                if (GameBootstrap_ReleaseAttackLock) GameBootstrap_ReleaseAttackLock(bootstrap);
-                ROL_Log(@"[ROLAuto PK] ✅ Kết thúc nhịp PK chữ trắng. Trở lại trạng thái farm quái an toàn!");
-            }
-        }
-    }
-    
     // --- 3. TỰ ĐỘNG PARTY & HỖ TRỢ ĐỒNG ĐỘI (FAIRY ELF BUFF / HEAL) ---
     static double s_lastPartyCheck = 0;
     double nowTime = CFAbsoluteTimeGetCurrent();
@@ -30776,344 +28740,6 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
             }
         }
     }
-}
-
-// ==============================================================================
-// CHỨC NĂNG CẢ NHÓM ĐI THEO & ĐÁNH THEO CHỦ PT (PARTY FOLLOW & ASSIST LEADER)
-// ==============================================================================
-static bool runPartyFollowAndAssist(void *self, void *player, ROLSettings *cfg, NSTimeInterval now) {
-    // BÃI BỎ HOÀN TOÀN CHẾ ĐỘ ĐI THEO VÀ ĐÁNH THEO CHỦ PT!
-    // Các nhân vật hoạt động 100% độc lập theo cung đường tuần tra waypoint (Multi-Point Patrol)
-    restorePartyBatteryAndBrightness();
-    if (cfg && cfg.partyFollowLeaderEnabled) {
-        cfg.partyFollowLeaderEnabled = NO;
-        [cfg save];
-    }
-    return false;
-    
-    // Nếu đang trong quá trình tiếp tế NPC Shop: Nhường quyền cho FSM hoàn tất mua sắm
-    if (g_botState == ROLBotStateGoingToNPC || g_botState == ROLBotStateBuyingSupplies) {
-        restorePartyBatteryAndBrightness();
-        return false;
-    }
-    
-    // Nếu nhân vật đang chạy chế độ Tuần tra đa điểm (combatMode == 2 có waypoints) -> Hoạt động hoàn toàn độc lập, không đi theo ai!
-    if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
-        if (cfg.partyFollowLeaderEnabled) {
-            cfg.partyFollowLeaderEnabled = NO;
-            [cfg save];
-            ROL_Log(@"[ROLParty] 🛡️ Đã chuyển đổi sang tuần tra đa điểm độc lập cùng cung đường với chủ PT!");
-        }
-        restorePartyBatteryAndBrightness();
-        return false;
-    }
-    
-    NSString *leader = cfg.partyLeaderName;
-    if (leader.length == 0 && cfg.partyClusterMembers.length > 0) {
-        NSArray *members = [cfg.partyClusterMembers componentsSeparatedByString:@","];
-        if (members.count > 0) {
-            leader = [members[0] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        }
-    }
-    if (leader.length == 0) {
-        restorePartyBatteryAndBrightness();
-        return false;
-    }
-    
-    // Nếu chính nhân vật này là Chủ Party -> Không theo sau ai, trả về false để tự dẫn đầu bãi farm!
-    if ([leader localizedCaseInsensitiveCompare:cfg.characterName] == NSOrderedSame) {
-        restorePartyBatteryAndBrightness();
-        return false;
-    }
-    
-    // Kiểm tra số Zen của follower
-    void *loginClientForGold = getLoginClient(self);
-    int followerGold = (loginClientForGold && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginClientForGold) : 0;
-    
-    // Kiểm tra cạn kiệt tiếp tế trong lúc đi cùng chủ PT (<= 2 bình MP, <= 5 bình HP, hết tên):
-    // CHỈ RÚT LUI NẾU CÓ ĐỦ ZEN (>= 2000 Zen) ĐỂ WARP VÀ MUA ĐỒ!
-    if (followerGold >= 2000 && checkNeedsSupplies(self, cfg)) {
-        restorePartyBatteryAndBrightness();
-        ROL_Log(@"[ROLParty] Follower hết sạch tiếp tế (hp/mp/arrow)! Rút lui về Noria mua đồ...");
-        ensureHelperStopped(self);
-        int curM = getCurrentMapIndex(self);
-        if (curM != 3) {
-            executeWarp(self, 3);
-            s_lastWarpTime = now;
-        }
-        g_botState = ROLBotStateGoingToNPC;
-        g_corridorStepIdx = -1;
-        g_statusText = @"🛒 Cạn tiếp tế! Về Noria mua đồ trước khi quay lại hỗ trợ chủ PT...";
-        return false;
-    }
-    
-    int leaderIdx = -1;
-    TileCoord leaderCoord = { 0, 0 };
-    bool foundLeader = findPlayerByNameInWorld(self, leader, &leaderIdx, &leaderCoord);
-    int followDist = (cfg.partyFollowDistance > 0 ? (int)cfg.partyFollowDistance : 3);
-    
-    // --------------------------------------------------------------------------
-    // TRƯỜNG HỢP 1: TÌM THẤY CHỦ PT TRONG TẦM NHÌN CỦA MAP (<= 15 Ô)
-    // --------------------------------------------------------------------------
-    if (foundLeader && leaderCoord.x > 0 && leaderCoord.y > 0) {
-        // KIỂM TRA SANITY CHECK TOẠ ĐỘ THỰC TẾ:
-        // Nếu Cluster Manager đã đồng bộ toạ độ thực tế của chủ PT (cfg.targetSpot),
-        // mà toạ độ quét được từ bộ nhớ (leaderCoord) lệch quá xa (> 25 ô):
-        // -> ĐÂY LÀ GHOST ENTITY (Bóng ma lưu vết trong RAM khi chủ PT đã rời đi)! Bỏ qua!
-        if (cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) {
-            int desyncDist = abs(leaderCoord.x - cfg.targetSpot.x) + abs(leaderCoord.y - cfg.targetSpot.y);
-            if (desyncDist > 25) {
-                foundLeader = false;
-            }
-        }
-    }
-
-    if (foundLeader && leaderCoord.x > 0 && leaderCoord.y > 0) {
-        s_lastSeenLeaderTime = now;
-        cfg.partyWaitingForLeader = NO; // Đã thấy chủ PT -> Hủy trạng thái chờ warp
-        s_partyWarpWaitStartTime = 0;
-        
-        int dist = abs(cfg.currentCoord.x - leaderCoord.x) + abs(cfg.currentCoord.y - leaderCoord.y);
-        
-        static bool s_followerWasMoving = false;
-        // 1. Nếu cách xa chủ PT hơn khoảng cách followDist: Bám theo chủ PT
-        if (dist > followDist) {
-            s_followerWasMoving = true;
-            stepTowardsTarget(self, cfg.currentCoord, leaderCoord);
-            g_statusText = [NSString stringWithFormat:@"🏃 Theo sau chủ PT %@ (%d, %d) - cách %d ô...",
-                            leader, leaderCoord.x, leaderCoord.y, dist];
-            runSmartLoot(self, false);
-            
-            // Nếu bị bỏ quá xa (> followDist + 4), reset timer và khôi phục độ sáng màn hình
-            if (dist > followDist + 4) {
-                restorePartyBatteryAndBrightness();
-            }
-            return true;
-        }
-        
-        // 2. Đã ở trong cự ly theo sát (<= followDist ô): DUY TRÌ ĐỘI HÌNH (Dừng di chuyển mượt mà, không spam Halt)
-        if (s_followerWasMoving) {
-            s_followerWasMoving = false;
-            if (player && PlayerController_Halt) PlayerController_Halt(player);
-            releaseVirtualJoystick(self);
-        }
-        
-        // Tính thời gian ổn định trong đội hình
-        if (s_partyInFormationStartTime == 0) {
-            s_partyInFormationStartTime = now;
-        }
-        
-        // CHỈ TỰ ĐỘNG BẬT TIẾT KIỆM PIN KHI ĐÃ RA NGOÀI BÃI FARM (!inTownSafe) & ỔN ĐỊNH >= 5S
-        // Nếu còn đang ở trong thành/làng an toàn (Town Safezone): Giữ màn hình sáng để người chơi quan sát & giao dịch
-        int curFollowMapIdx = getCurrentMapIndex(self);
-        bool inTownSafeZone = isInsideTownSafezone(curFollowMapIdx, cfg.currentCoord);
-        if (inTownSafeZone) {
-            restorePartyBatteryAndBrightness();
-        } else if (now - s_partyInFormationStartTime >= 5.0) {
-            if (cfg.autoBatterySaver) {
-                bool bsActive = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
-                if (!bsActive && BatterySaver_Enter) {
-                    BatterySaver_Enter(NULL);
-                    s_partyBatterySaverActive = true;
-                    ROL_Log(@"[ROLParty] ⚡ Đã kích hoạt Tiết Kiệm Pin cho nhân vật đi theo [%@] tại bãi ngoài thành", cfg.characterName);
-                }
-                if (!s_partyBrightnessReduced) {
-                    s_partyBrightnessReduced = true;
-                    setScreenDimmed(true);
-                    ROL_Log(@"[ROLParty] 🔅 Đã giảm hết độ sáng màn hình (0%%) để tiết kiệm pin tối đa!");
-                }
-            }
-        }
-        
-        // Hỗ trợ chiến đấu cùng chủ PT:
-        ensureHelperRunning(self);
-        
-        // Nếu là Elf: định kỳ buff công/thủ/hồi máu cho chủ PT và nhóm
-        static NSTimeInterval s_lastPartyLeaderBuff = 0;
-        if (now - s_lastPartyLeaderBuff >= 12.0) {
-            s_lastPartyLeaderBuff = now;
-            castElfBuffsOnTarget(self, leaderIdx);
-            if (GameBootstrap_HelperPartyBuff) GameBootstrap_HelperPartyBuff(self, 0);
-            if (GameBootstrap_HelperPartyHeal) GameBootstrap_HelperPartyHeal(self, 0);
-        }
-        
-        // Quét quái vật xung quanh
-        int monNear = 0;
-        @try { if (GameBootstrap_HelperMonstersNear) monNear = GameBootstrap_HelperMonstersNear(self); } @catch (id ex) {}
-        int attackersNear = 0;
-        @try { if (GameBootstrap_HelperAttackersNear) attackersNear = GameBootstrap_HelperAttackersNear(self); } @catch (id ex) {}
-        bool isAttacking = (player && PlayerController_get_IsAttacking ? PlayerController_get_IsAttacking(player) : false);
-        int curAutoTgt = (g_offset_aimTarget > 0) ? *(int32_t *)((uintptr_t)self + g_offset_aimTarget) : -1;
-        
-        bool hasCombat = (monNear > 0 || attackersNear > 0 || isAttacking || curAutoTgt >= 0);
-        if (hasCombat) {
-            @try {
-                if (GameBootstrap_HelperUpkeepBuffs) GameBootstrap_HelperUpkeepBuffs(self);
-                if (curAutoTgt < 0 || !isAttacking) {
-                    if (GameBootstrap_EngageNearestMonster) GameBootstrap_EngageNearestMonster(self);
-                }
-                if (GameBootstrap_UpdatePendingAttack) GameBootstrap_UpdatePendingAttack(self);
-            } @catch (id ex) {}
-            
-            g_statusText = [NSString stringWithFormat:@"⚔️ Hộ vệ & Đánh cùng chủ PT %@! (Quái: %d) & nhặt đồ 🎯",
-                            leader, MAX(monNear, attackersNear)];
-        } else {
-            g_statusText = [NSString stringWithFormat:@"👥 Đi cùng chủ PT %@ (%d, %d) - sẵn sàng chiến đấu!",
-                            leader, leaderCoord.x, leaderCoord.y];
-        }
-        
-        // Nhặt đồ rơi trong cự ly đội hình
-        runSmartLoot(self, true);
-        return true;
-    }
-    
-    // --------------------------------------------------------------------------
-    // TRƯỜNG HỢP 2: CHƯA THẤY CHỦ PT TRONG TẦM NHÌN
-    // (Chủ PT đang ở xa, hoặc đã về làng tiếp tế / tử vong, hoặc mình vừa hồi sinh)
-    // --------------------------------------------------------------------------
-    int curMapIdx = getCurrentMapIndex(self);
-    int targetMapIdx = getMapIndexFromName(cfg.targetMapName);
-    int curMoveIdx = getCurrentMoveIndex(self);
-    bool samePhysicalMap = (curMapIdx == targetMapIdx);
-    bool inTownSafe = isInsideTownSafezone(curMapIdx, cfg.currentCoord);
-    
-    // 1. Nếu đang ở trong làng và thiếu tiếp tế (< 50%): Rẽ sang Noria tiếp tế trước (CHỈ RẼ NẾU ĐỦ >= 2000 ZEN)
-    if (followerGold >= 2000 && inTownSafe && checkNeedsSuppliesInTown(self, cfg)) {
-        restorePartyBatteryAndBrightness();
-        if (curMapIdx != 3) {
-            executeWarp(self, 3);
-            s_lastWarpTime = now;
-        }
-        g_botState = ROLBotStateGoingToNPC;
-        g_corridorStepIdx = -1;
-        g_statusText = @"🛒 Đang tới Noria tiếp tế đồ trước khi theo chân chủ PT...";
-        return false;
-    }
-    
-    // 2. Điểm Warp đích của map bãi train
-    TileCoord warpLanding = getWarpLandingTile(cfg.targetMapName, targetMapIdx);
-    int targetMoveIdx = getMoveIndexForWarp(cfg.targetMapName, targetMapIdx, warpLanding);
-    
-    // 3. CHỈ WARP NẾU KHÁC PHYSICAL MAP HOÀN TOÀN (!samePhysicalMap)!
-    // TUYỆT ĐỐI KHÔNG WARP nếu đã ở cùng bản đồ vật lý (kể cả đang trong làng an toàn -> đi bộ ra bãi, KHÔNG TỐN ZEN)!
-    bool shouldWarp = (!samePhysicalMap);
-    if (shouldWarp && (now - s_lastWarpTime >= 5.0)) {
-        if (followerGold < 2000) {
-            // Không đủ Zen để warp -> Đứng yên an toàn tại cổng chờ chủ PT hoặc đồng đội hỗ trợ Zen
-            if (player && PlayerController_Halt) PlayerController_Halt(player);
-            releaseVirtualJoystick(self);
-            g_statusText = [NSString stringWithFormat:@"⚠️ Hết Zen để Warp sang map %@ (Zen: %d < 2000)! Đang chờ hỗ trợ...", cfg.targetMapName, followerGold];
-            return true;
-        }
-        restorePartyBatteryAndBrightness();
-        if (targetMoveIdx > 0) {
-            executeWarp(self, targetMoveIdx);
-            s_lastWarpTime = now;
-        }
-        g_statusText = [NSString stringWithFormat:@"🚀 Warping sang map %@ tìm chủ PT %@...", cfg.targetMapName, leader];
-        return true;
-    }
-    
-    // 4. Nếu đã ở trên map: Kiểm tra trạng thái CHỜ CHỦ PT TẠI ĐIỂM WARP
-    // Kích hoạt khi:
-    // a) Cluster Manager ra lệnh chờ: cfg.partyWaitingForLeader == YES
-    // b) Hoặc mất dấu chủ PT lâu (> 20s) mà không có tọa độ bãi mới
-    bool shouldWaitAtWarp = cfg.partyWaitingForLeader || 
-                            (s_lastSeenLeaderTime > 0 && (now - s_lastSeenLeaderTime >= 20.0) && (cfg.targetSpot.x <= 0 || cfg.targetSpot.y <= 0));
-    
-    if (shouldWaitAtWarp) {
-        // TÙY CHỌN 1: Nếu cấu hình Warp về làng cùng chủ PT (partyFollowSyncTownMode == 1)
-        if (cfg.partyFollowSyncTownMode == 1) {
-            if (curMapIdx != 3 && (now - s_lastWarpTime >= 3.0)) {
-                restorePartyBatteryAndBrightness();
-                executeWarp(self, 3);
-                s_lastWarpTime = now;
-                g_statusText = [NSString stringWithFormat:@"🏘️ Đồng bộ warp về làng Noria cùng chủ PT %@...", leader];
-                return true;
-            }
-            if (inTownSafe) {
-                if (player && PlayerController_Halt) PlayerController_Halt(player);
-                releaseVirtualJoystick(self);
-                g_statusText = [NSString stringWithFormat:@"⏳ Chờ chủ PT %@ tại làng Noria...", leader];
-                return true;
-            }
-        }
-        
-        // TÙY CHỌN 0 (MẶC ĐỊNH): Chờ tại Điểm Warp của map farm mà chủ PT sẽ quay lại!
-        int distToWarp = abs(cfg.currentCoord.x - warpLanding.x) + abs(cfg.currentCoord.y - warpLanding.y);
-        if (distToWarp > 3) {
-            stepTowardsTarget(self, cfg.currentCoord, warpLanding);
-            g_statusText = [NSString stringWithFormat:@"🏃 Rút về điểm Warp %@ (%d, %d) chờ chủ PT %@...",
-                            cfg.targetMapName, warpLanding.x, warpLanding.y, leader];
-            runSmartLoot(self, false);
-            return true;
-        } else {
-            // ĐÃ ĐẾN ĐIỂM WARP AN TOÀN! ĐỨNG ĐÓN CHỦ PT
-            if (player && PlayerController_Halt) PlayerController_Halt(player);
-            releaseVirtualJoystick(self);
-            
-            // Tự vệ nếu có quái vật xuất hiện quanh điểm Warp
-            int monNear = 0;
-            @try { if (GameBootstrap_HelperMonstersNear) monNear = GameBootstrap_HelperMonstersNear(self); } @catch (id ex) {}
-            int attackersNear = 0;
-            @try { if (GameBootstrap_HelperAttackersNear) attackersNear = GameBootstrap_HelperAttackersNear(self); } @catch (id ex) {}
-            if (attackersNear > 0 || monNear > 0) {
-                @try {
-                    if (GameBootstrap_EngageNearestMonster) GameBootstrap_EngageNearestMonster(self);
-                    if (GameBootstrap_UpdatePendingAttack) GameBootstrap_UpdatePendingAttack(self);
-                } @catch (id ex) {}
-            }
-            runSmartLoot(self, true);
-            
-            // Sau khi đứng chờ an toàn ngoài bãi (>= 10s): Bật tiết kiệm pin & tắt độ sáng màn hình
-            // TUYỆT ĐỐI KHÔNG tắt màn hình khi còn đứng trong thành/làng an toàn để người dùng quan sát & thao tác
-            int curWarpMap = getCurrentMapIndex(self);
-            bool inTownSafe = isInsideTownSafezone(curWarpMap, cfg.currentCoord);
-            if (inTownSafe) {
-                restorePartyBatteryAndBrightness();
-            } else if (cfg.autoBatterySaver) {
-                if (s_partyWarpWaitStartTime == 0) s_partyWarpWaitStartTime = now;
-                if (now - s_partyWarpWaitStartTime >= 10.0) {
-                    bool bsActive = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
-                    if (!bsActive && BatterySaver_Enter) {
-                        BatterySaver_Enter(NULL);
-                        s_partyBatterySaverActive = true;
-                    }
-                    if (!s_partyBrightnessReduced) {
-                        s_partyBrightnessReduced = true;
-                        setScreenDimmed(true);
-                    }
-                }
-            }
-            
-            g_statusText = [NSString stringWithFormat:@"⏳ Đang chờ chủ PT %@ tại điểm Warp (%d, %d)...",
-                            leader, warpLanding.x, warpLanding.y];
-            return true;
-        }
-    }
-    
-    // 5. Chủ PT đang ở trên map (có toạ độ cfg.targetSpot): Tiến về toạ độ để hội quân!
-    if (cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) {
-        int distToTarget = abs(cfg.currentCoord.x - cfg.targetSpot.x) + abs(cfg.currentCoord.y - cfg.targetSpot.y);
-        if (distToTarget > followDist) {
-            stepTowardsTarget(self, cfg.currentCoord, cfg.targetSpot);
-            g_statusText = [NSString stringWithFormat:@"🏃 Tiến về toạ độ (%d, %d) để hội quân cùng chủ PT %@...",
-                            cfg.targetSpot.x, cfg.targetSpot.y, leader];
-            runSmartLoot(self, false);
-            return true;
-        } else {
-            // Đã đến vị trí nhưng chưa nhìn thấy (chủ PT có thể vừa bước tiếp): Dừng chân và tìm kiếm
-            if (player && PlayerController_Halt) PlayerController_Halt(player);
-            releaseVirtualJoystick(self);
-            ensureHelperRunning(self);
-            runSmartLoot(self, true);
-            g_statusText = [NSString stringWithFormat:@"🔍 Đang tìm chủ PT %@ tại (%d, %d)...", leader, cfg.targetSpot.x, cfg.targetSpot.y];
-            return true;
-        }
-    }
-    
-    g_statusText = [NSString stringWithFormat:@"🔍 Đang dò tìm chủ PT %@ tại map %@...", leader, cfg.targetMapName];
-    return true; // Luôn trả về true khi partyFollowLeaderEnabled để bảo đảm không bị rớt về FSM tự đi linh tinh!
 }
 
 static inline void stopHelperOnlyIfActive(void *self) {
@@ -31264,2004 +28890,6 @@ static TileCoord getHumanizedStation(void *self, TileCoord baseStation, int stat
     }
     s_cachedStationJitter = baseStation;
     return baseStation;
-}
-
-static int getHeroCurrentMp(void *bootstrap) {
-    void *lClient = getEffectiveLoginClient();
-    if (lClient && (uintptr_t)lClient > 0x100000000 && g_offset_login_curMp > 0) {
-        int mp = *(int32_t *)((uintptr_t)lClient + g_offset_login_curMp);
-        if (mp >= 0 && mp < 1000000) return mp;
-    }
-    if (bootstrap && (uintptr_t)bootstrap > 0x100000000 && g_offset_cMana > 0) {
-        int mp = *(int32_t *)((uintptr_t)bootstrap + g_offset_cMana);
-        if (mp >= 0 && mp < 1000000) return mp;
-    }
-    if (s_heroCurMp >= 0 && s_heroCurMp < 1000000) return s_heroCurMp;
-    return 0;
-}
-
-static int getHeroCurrentBp(void *bootstrap) {
-    void *lClient = getEffectiveLoginClient();
-    if (lClient && (uintptr_t)lClient > 0x100000000 && g_offset_login_curBp > 0) {
-        int bp = *(int32_t *)((uintptr_t)lClient + g_offset_login_curBp);
-        if (bp >= 0 && bp < 1000000) return bp;
-    }
-    return 999; // Fallback nếu chưa resolve được offset
-}
-
-// Quản lý trạng thái Bắn Thường / Bắn Skill có Hysteresis chống rung giật (Mana/Stamina Fluttering)
-// Khởi động ở chế độ ĐÁNH THƯỜNG trước, chờ scan skill xong mới chuyển sang dùng skill (tránh đứng im khi khởi động)
-static bool s_inNormalAttackMode = true;
-// Cờ theo dõi lần đầu scan skill hoàn tất: khi true thì mới bắt đầu xem xét chuyển sang dùng skill
-static bool s_skillScanDone = false;
-static bool s_forceSkillRescan = false;
-static int s_minOwnedSkillManaCost = 5;
-static int s_minOwnedSkillBpCost = 0;
-
-static void invalidateOwnedSkillScan(void) {
-    s_forceSkillRescan = true;
-}
-
-static int getSmartMpResumeThreshold(int *outMaxMp) {
-    int curMaxMp = 0;
-    void *lClientMp = getEffectiveLoginClient();
-    if (lClientMp && (uintptr_t)lClientMp > 0x100000000 && g_offset_login_maxMp > 0) {
-        int rawM = *(int32_t *)((uintptr_t)lClientMp + g_offset_login_maxMp);
-        if (rawM > 0 && rawM < 1000000) curMaxMp = rawM;
-    }
-    if (outMaxMp) *outMaxMp = curMaxMp;
-
-    ROLSettings *cfgMp = [ROLSettings shared];
-    if (isHeroDarkKnightClass(cfgMp) && curMaxMp > 0 && curMaxMp <= 65) {
-        // DK cấp thấp (ENE=10, MaxMP 10..65): tích tối thiểu ~2 phát skill rồi mới chuyển lại skill
-        // (tránh nhấp nháy SelectSkillBySend / SelectSkillHotkey -1 <-> skill mỗi 1 đòn đánh gây khựng UI & hiệu ứng)
-        int twoCasts = s_minOwnedSkillManaCost * 2 + 2;
-        int capMp = (curMaxMp * 55) / 100;
-        if (capMp < s_minOwnedSkillManaCost + 1) capMp = s_minOwnedSkillManaCost + 1;
-        int dkThresh = MIN(twoCasts, capMp);
-        if (dkThresh < s_minOwnedSkillManaCost + 1) dkThresh = s_minOwnedSkillManaCost + 1;
-        if (dkThresh > curMaxMp) dkThresh = curMaxMp;
-        return dkThresh;
-    }
-
-    int resumeMpThreshold = s_minOwnedSkillManaCost * 3; // Mặc định 15 MP (3 phát Triple Shot liên tiếp)
-    if (curMaxMp > 0) {
-        int pctTarget = (curMaxMp * 22) / 100; // 22% MaxMP (e.g. MaxMP=168 -> cap 30 MP = 6 phát liên tiếp)
-        if (pctTarget > resumeMpThreshold) resumeMpThreshold = pctTarget;
-        if (resumeMpThreshold > 30) resumeMpThreshold = 30;
-        int maxCap = (curMaxMp * 75) / 100;
-        if (maxCap < s_minOwnedSkillManaCost + 2) maxCap = s_minOwnedSkillManaCost + 2;
-        if (maxCap > curMaxMp) maxCap = curMaxMp;
-        if (resumeMpThreshold > maxCap) resumeMpThreshold = maxCap;
-    }
-    return resumeMpThreshold;
-}
-
-// Tự động tìm skill tấn công tốt nhất mà nhân vật THỰC SỰ ĐÃ CÓ (học hoặc skill vũ khí) VÀ đủ Mana + Stamina (AG/BP) để tung!
-// Nếu chưa có skill nào hoặc hết Mana / hết Stamina -> chuyển NGAY sang bắn thường liền mạch, không đứng đờ chờ hồi!
-static int pickBestOwnedCombatSkill(void *bootstrap, int curMp, int *outSkillIdx, const char **outSkillName) {
-    if (outSkillIdx) *outSkillIdx = -1;
-    if (outSkillName) *outSkillName = "Đánh thường";
-    if (!bootstrap) return 0;
-    
-    int curBp = getHeroCurrentBp(bootstrap);
-    
-    typedef struct { int sendId; int manaCost; int bpCost; const char *name; } ROLCombatSkillSpec;
-    static const ROLCombatSkillSpec kCombatSkills[] = {
-        // Fairy Elf: Ưu tiên Penetration (52) khi đủ Stamina (AG >= 15). Khi hết Stamina (AG < 15), tự động chuyển sang Multi-Shot (235, bp=5) hoặc Triple Shot (24, bp=0). Hết MP thì bắn thường!
-        {  52,  7, 15, "Penetration" },
-        { 235, 10,  5, "Multi-Shot" },
-        {  24,  5,  0, "Triple Shot" },
-        {  51, 10,  7, "Ice Arrow" },
-        // Dark Knight / Magic Gladiator (đủ toàn bộ skill học + skill vũ khí 19..23, 47, 56, 232, 236!)
-        { 232, 20, 15, "Strike of Destruction" },
-        {  43, 15, 12, "Death Stab" },
-        {  42, 25, 20, "Rageful Blow" },
-        {  41, 10, 10, "Twisting Slash" },
-        { 236, 15, 10, "Flame Strike" },
-        {  56, 10, 15, "Power Slash" },
-        {  22,  9,  0, "Cyclone" },
-        {  21,  8,  0, "Uppercut" },
-        {  23, 10,  0, "Slash" },
-        {  20,  9,  0, "Lunge" },
-        {  19,  9,  0, "Falling Slash" },
-        {  47,  8,  0, "Impale" },
-        // Dark Wizard / Magic Gladiator
-        {   9, 90,  0, "Evil Spirit" },
-        {  10,160,  0, "Hellfire" },
-        {   3, 15,  0, "Lightning" },
-        {  17,  1,  0, "Energy Ball" },
-        // Dark Lord
-        {  61, 25,  0, "Fire Burst" },
-        {  78, 20,  0, "Fire Scream" },
-        {  66, 15,  0, "Force Wave" },
-        {  60, 10,  0, "Force" },
-        // Summoner
-        { 230,115,  0, "Lightning Shock" },
-        { 215, 85,  0, "Chain Lightning" },
-        // Rage Fighter
-        { 262, 15,  8, "Chain Drive" }
-    };
-    
-    // KIỂM TRA SỞ HỮU SKILL (Quét lại mỗi 5s khi chưa có skill hoặc ngay lập tức sau khi đổi vũ khí; 15s khi đã có skill):
-    static void *s_lastSkillBootstrap = NULL;
-    static int s_hasAnyOwnedSkill = -1; // -1 = chưa rõ, 0 = không có skill, 1 = có skill
-    static int s_ownedSkillIndices[sizeof(kCombatSkills) / sizeof(kCombatSkills[0])] = {};
-    static NSTimeInterval s_lastSkillOwnershipScan = 0;
-    NSTimeInterval nowSkill = [NSDate timeIntervalSinceReferenceDate];
-    if (bootstrap != s_lastSkillBootstrap) {
-        s_lastSkillBootstrap = bootstrap;
-        s_hasAnyOwnedSkill = -1;
-        s_skillScanDone = false;
-        s_forceSkillRescan = false;
-        s_inNormalAttackMode = true;
-        s_lastSkillOwnershipScan = 0;
-    }
-    double rescanInterval = (s_hasAnyOwnedSkill == 0) ? 5.0 : 15.0;
-    if (s_hasAnyOwnedSkill == -1 || s_forceSkillRescan || (nowSkill - s_lastSkillOwnershipScan >= rescanInterval)) {
-        int prevHasSkill = s_hasAnyOwnedSkill;
-        bool wasUnknown = (s_hasAnyOwnedSkill == -1);
-        s_forceSkillRescan = false;
-        s_lastSkillOwnershipScan = nowSkill;
-        s_hasAnyOwnedSkill = 0;
-        int minMp = 9999;
-        int minBp = 0;
-        NSMutableArray *ownedNames = [NSMutableArray array];
-        if (GameBootstrap_SkillIndexOf) {
-            for (size_t i = 0; i < sizeof(kCombatSkills) / sizeof(kCombatSkills[0]); i++) {
-                int idx = -1;
-                @try { idx = GameBootstrap_SkillIndexOf(bootstrap, kCombatSkills[i].sendId); } @catch (id ex) { idx = -1; }
-                s_ownedSkillIndices[i] = idx;
-                if (idx >= 0) {
-                    s_hasAnyOwnedSkill = 1;
-                    [ownedNames addObject:[NSString stringWithFormat:@"%s(%d@%d)", kCombatSkills[i].name, kCombatSkills[i].sendId, idx]];
-                    if (kCombatSkills[i].manaCost < minMp) {
-                        minMp = kCombatSkills[i].manaCost;
-                        minBp = kCombatSkills[i].bpCost;
-                    }
-                }
-            }
-        }
-        // NẾU LÀ FAIRY ELF ĐANG DÙNG CUNG/NỎ: Cung/Nỏ luôn có sẵn kỹ năng Triple Shot (24, MP=5)!
-        if (isHeroUsingBow(bootstrap)) {
-            s_hasAnyOwnedSkill = 1;
-            if (minMp > 5) {
-                minMp = 5;
-                minBp = 0;
-            }
-        }
-        if (s_hasAnyOwnedSkill == 1 && minMp < 9999) {
-            s_minOwnedSkillManaCost = minMp;
-            s_minOwnedSkillBpCost = minBp;
-        }
-        if (wasUnknown || prevHasSkill != s_hasAnyOwnedSkill) {
-            s_skillScanDone = true;
-            NSString *skillListStr = (ownedNames.count > 0) ? [ownedNames componentsJoinedByString:@", "] : @"none";
-            if (s_hasAnyOwnedSkill == 1 && curMp >= minMp) {
-                s_inNormalAttackMode = false;
-                ROL_Log(@"[ROLAuto Combat] 🎯 Scan skill hoàn tất: [%@] (MP=%d, minCost=%d) -> Chuyển sang dùng Skill ngay!", skillListStr, curMp, minMp);
-            } else if (s_hasAnyOwnedSkill == 1) {
-                ROL_Log(@"[ROLAuto Combat] 🎯 Scan skill hoàn tất: [%@] chưa đủ Mana (MP=%d < %d) -> Đánh thường chờ hồi!", skillListStr, curMp, minMp);
-            } else {
-                ROL_Log(@"[ROLAuto Combat] 🎯 Scan skill hoàn tất: KHÔNG có skill [%@] -> Đánh thường (quét lại sau 5s/khi đổi vũ khí)!", skillListStr);
-            }
-        }
-    }
-
-    // Nếu scan chưa xong (mới khởi động, chưa resolve SkillIndexOf): Đánh thường để không đứng im
-    if (!s_skillScanDone) {
-        // Fallback nhanh: Elf dùng cung → cho dùng Triple Shot ngay nếu đủ mana
-        if (isHeroUsingBow(bootstrap) && curMp >= 5) {
-            s_skillScanDone = true;
-            s_inNormalAttackMode = false;
-            if (outSkillIdx) *outSkillIdx = 0;
-            if (outSkillName) *outSkillName = "Triple Shot";
-            return 24;
-        }
-        return 0; // Chờ scan xong → đánh thường tạm thời
-    }
-
-    if (s_hasAnyOwnedSkill == 0) {
-        // Nếu Elf đang cầm Bow thì vẫn có Triple Shot
-        if (isHeroUsingBow(bootstrap) && curMp >= 5) {
-            if (outSkillIdx) *outSkillIdx = 0;
-            if (outSkillName) *outSkillName = "Triple Shot";
-            return 24;
-        }
-        s_inNormalAttackMode = true;
-        return 0; // Tân thủ chưa học skill -> Bắn thường thuần túy, không spam log hay giật lag
-    }
-
-    // Đọc MaxMP hiện tại để tính ngưỡng chống nhấp nháy Skill <-> Bắn thường (Smart MP Hysteresis)
-    int curMaxMp = 0;
-    int resumeMpThreshold = getSmartMpResumeThreshold(&curMaxMp);
-
-    // CHỦ ĐỘNG UỐNG BÌNH MANA SỚM (nếu túi còn bình Mana) trước khi cạn kiệt để không bị ngắt mạch xả Skill!
-    int preemptiveMpThreshold = s_minOwnedSkillManaCost + 4;
-    if (curMaxMp > 40 && (curMaxMp / 5) > preemptiveMpThreshold) preemptiveMpThreshold = curMaxMp / 5;
-    if (curMp <= preemptiveMpThreshold && getRemainingMpCount(bootstrap) > 0) {
-        static NSTimeInterval s_lastPreDrinkMp = 0;
-        NSTimeInterval nowPreMp = [NSDate timeIntervalSinceReferenceDate];
-        if (nowPreMp - s_lastPreDrinkMp >= 0.70) {
-            s_lastPreDrinkMp = nowPreMp;
-            if (GameBootstrap_TryDrinkManaPotion) {
-                @try { GameBootstrap_TryDrinkManaPotion(bootstrap); } @catch (id ex) {}
-            } else if (GameBootstrap_HelperDrinkMpPotion) {
-                @try { GameBootstrap_HelperDrinkMpPotion(bootstrap, 0); } @catch (id ex) {}
-            }
-            curMp = getHeroCurrentMp(bootstrap);
-        }
-    }
-
-    // MANA/STAMINA CHECK & SMART HYSTERESIS:
-    // Khi đã chuyển sang bắn thường vì cạn Mana (farmer không mua MP), chờ Mana hồi đủ ít nhất 3-5 phát skill
-    // (15..30 MP tùy MaxMP) rồi mới chuyển lại xả Skill theo loạt -> triệt tiêu 85% tình trạng nhấp nháy skill mỗi giây!
-    bool isMpLow = (curMp < s_minOwnedSkillManaCost);
-    bool isBpLow = (s_minOwnedSkillBpCost > 0 && curBp < s_minOwnedSkillBpCost);
-
-    if (s_inNormalAttackMode) {
-        if (isMpLow || isBpLow || curMp < resumeMpThreshold) {
-            return 0; // Đợi hồi đủ cụm Mana để xả skill liền mạch thay vì giật 1 phát rồi tụt ngay
-        }
-        s_inNormalAttackMode = false;
-        ROL_Log(@"[ROLAuto Combat] 💧 Đã hồi đủ cụm Mana & Stamina (MP=%d/%d >= %d, AG=%d >= %d) -> Chuyển lại xả loạt Skill!",
-                curMp, curMaxMp, resumeMpThreshold, curBp, s_minOwnedSkillBpCost);
-    } else {
-        if (isMpLow || isBpLow) {
-            s_inNormalAttackMode = true;
-            ROL_Log(@"[ROLAuto Combat] 🏹 Hết Mana/AG dùng skill (MP=%d, min=%d, AG=%d) -> Chuyển mượt sang ĐÁNH THƯỜNG / BẮN THƯỜNG!",
-                    curMp, s_minOwnedSkillManaCost, curBp);
-            return 0;
-        }
-    }
-    
-    if (GameBootstrap_SkillIndexOf) {
-        for (size_t i = 0; i < sizeof(kCombatSkills) / sizeof(kCombatSkills[0]); i++) {
-            if (s_ownedSkillIndices[i] < 0) continue;
-            if (curMp < kCombatSkills[i].manaCost) continue;
-            if (curBp < kCombatSkills[i].bpCost) continue; // Bỏ qua skill nếu không đủ Stamina (AG/BP)!
-            
-            if (outSkillIdx) *outSkillIdx = s_ownedSkillIndices[i];
-            if (outSkillName) *outSkillName = kCombatSkills[i].name;
-            return kCombatSkills[i].sendId;
-        }
-        // Toàn bộ skill sở hữu thiếu Mana hoặc thiếu Stamina -> chuyển sang bắn thường liền mạch
-        s_inNormalAttackMode = true;
-        return 0;
-    }
-    
-    // Fallback nếu chưa resolve được SkillIndexOf: Elf dùng Triple Shot khi >= 5 MP
-    if (isHeroUsingBow(bootstrap)) {
-        if (curMp >= 5) {
-            if (outSkillIdx) *outSkillIdx = 0;
-            if (outSkillName) *outSkillName = "Triple Shot";
-            return 24;
-        }
-        s_inNormalAttackMode = true;
-        return 0;
-    }
-    s_inNormalAttackMode = true;
-    return 0;
-}
-
-// TỰ ĐỘNG BUFF CHIÊU 220 (INFINITY ARROW - VÔ HẠN TIỄN) CHO FAIRY ELF / MUSE ELF (LEVEL >= 220)
-static int s_lastSelectedCombatSkillId = -1;
-
-static void tryBuffElfSkill220(void *bootstrap) {
-    if (!bootstrap) return;
-    ROLSettings *cfg = [ROLSettings shared];
-    if (!cfg || !cfg.isBotRunning) return;
-    if (cfg.heroLevel > 0 && cfg.heroLevel < 220) return;
-    if (!isHeroUsingBow(bootstrap)) return;
-    
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    // Chiêu 220 (Infinity Arrow) kéo dài 10 phút (~600s) -> buff lại ngẫu nhiên mỗi 240s-320s
-    static double s_nextBuff220Interval = 240.0;
-    if (s_lastBuff220Time > 0 && (now - s_lastBuff220Time < s_nextBuff220Interval)) return;
-    s_lastBuff220Time = now;
-    s_lastElfInfinityCastTime = now;
-    s_nextBuff220Interval = rolHumanRand(240.0, 320.0);
-    
-    @try {
-        int idx77 = (GameBootstrap_SkillIndexOf ? GameBootstrap_SkillIndexOf(bootstrap, 77) : -1);
-        int idx220 = (GameBootstrap_SkillIndexOf ? GameBootstrap_SkillIndexOf(bootstrap, 220) : -1);
-        if (idx77 < 0 && idx220 < 0) return;
-
-        int buffSendId = (idx77 >= 0) ? 77 : 220;
-        int buffIdx = (idx77 >= 0) ? idx77 : idx220;
-        ROL_Log(@"[ROLAuto Buff] 🏹 Tự động kích hoạt Chiêu %d (Infinity Arrow / Tên Vô Tận) cho Elf Lv %ld (idx=%d)...",
-                buffSendId, (long)cfg.heroLevel, buffIdx);
-
-        bool casted = false;
-        if (GameBootstrap_HelperCastSelfBuff) {
-            // HelperCastSelfBuff(idx) kiểm tra HasBuff(6) bên trong và cast không làm hỏng _selSkill!
-            casted = GameBootstrap_HelperCastSelfBuff(bootstrap, buffIdx);
-        }
-        if (!casted && GameBootstrap_CastAtPlayer) {
-            GameBootstrap_CastAtPlayer(bootstrap, buffSendId, -1);
-        }
-        // Luôn bảo đảm _selSkill giữ nguyên skill tấn công (Penetration/Triple Shot), KHÔNG bao giờ kẹt ở -1 hay 77!
-        s_lastSelectedCombatSkillId = -1;
-        ensureBootstrapAttackSkillSelected(bootstrap, cfg);
-    } @catch (id ex) {
-        ROL_Log(@"[ROLAuto Buff] Exception buff 220: %@", ex);
-    }
-}
-
-static NSTimeInterval s_lastDkSwellTime = 0;
-
-static void tryBuffDkSwellLife(void *bootstrap) {
-    if (!bootstrap) return;
-    ROLSettings *cfg = [ROLSettings shared];
-    if (!cfg || !cfg.isBotRunning || !isHeroDarkKnightClass(cfg)) return;
-    if (cfg.heroLevel > 0 && cfg.heroLevel < 120) return;
-    int idx48 = (GameBootstrap_SkillIndexOf ? GameBootstrap_SkillIndexOf(bootstrap, 48) : -1);
-    if (idx48 < 0) return;
-
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    static double s_nextDkSwellInterval = 165.0;
-    if (s_lastDkSwellTime > 0 && (now - s_lastDkSwellTime < s_nextDkSwellInterval)) return;
-    s_lastDkSwellTime = now;
-    s_nextDkSwellInterval = rolHumanRand(150.0, 210.0);
-
-    @try {
-        ROL_Log(@"[ROLAuto Buff] 🛡️ Tự động kích hoạt Skill 48 (Swell Life / Gồng Máu) cho Dark Knight Lv %ld (idx=%d)", (long)cfg.heroLevel, idx48);
-        bool casted = false;
-        if (GameBootstrap_HelperCastSelfBuff) {
-            casted = GameBootstrap_HelperCastSelfBuff(bootstrap, idx48);
-        }
-        if (!casted && GameBootstrap_CastAtPlayer) {
-            GameBootstrap_CastAtPlayer(bootstrap, 48, -1);
-        }
-        s_lastSelectedCombatSkillId = -1;
-        ensureBootstrapAttackSkillSelected(bootstrap, cfg);
-    } @catch (id ex) {
-        ROL_Log(@"[ROLAuto Buff] Exception buff Swell Life (48): %@", ex);
-    }
-}
-
-static void forceBuffElfSkill220(void *bootstrap) {
-    s_lastBuff220Time = 0;
-    tryBuffElfSkill220(bootstrap);
-    tryBuffDkSwellLife(bootstrap);
-}
-
-static inline float getNaturalAttackInterval(void *bootstrap) {
-    ROLSettings *cfg = [ROLSettings shared];
-    // Tốc độ ra đòn tự nhiên khớp sát tốc độ AGI thực tế của nhân vật (đặc biệt Elf AGI cao 500..1500+)
-    // kết hợp đa sóng biến thiên riêng từng (máy + tài khoản) để bắn nhanh, KS nhạy mà không bao giờ lặp đều!
-    float baseInterval = 0.42f;
-    if (cfg && cfg.heroLevel > 0 && cfg.heroLevel < 20) {
-        baseInterval = 0.52f;
-    } else if (s_cachedAgi >= 900) {
-        baseInterval = 0.21f;
-    } else if (s_cachedAgi >= 550) {
-        baseInterval = 0.24f;
-    } else if (s_cachedAgi >= 350) {
-        baseInterval = 0.28f;
-    } else if (s_cachedAgi >= 200) {
-        baseInterval = 0.33f;
-    } else if (s_cachedAgi >= 100) {
-        baseInterval = 0.38f;
-    } else if (s_cachedAgi >= 45) {
-        baseInterval = 0.44f;
-    } else {
-        baseInterval = 0.50f;
-    }
-    ROLHumanPersona hp = getHumanPersona(cfg);
-    static uint32_t s_atkSeenPersonaEpoch = 0;
-    static NSTimeInterval s_nextTempoShift = 0;
-    static float s_tempoBias = 0.0f;
-    static uint32_t s_shotStreakForBreather = 0;
-    static uint32_t s_nextBreatherAt = 0;
-    if (s_atkSeenPersonaEpoch != s_humanPersonaEpoch) {
-        s_atkSeenPersonaEpoch = s_humanPersonaEpoch;
-        s_nextTempoShift = 0;
-        s_shotStreakForBreather = 0;
-        s_nextBreatherAt = 0;
-    }
-    NSTimeInterval nowT = [NSDate timeIntervalSinceReferenceDate];
-    if (s_nextTempoShift == 0) {
-        s_nextTempoShift = nowT + rolHumanRand(14.0, 38.0) * (double)hp.tempoScale;
-        s_tempoBias = hp.attackTempoBias * 0.65f;
-    } else if (nowT >= s_nextTempoShift) {
-        s_nextTempoShift = nowT + rolHumanRand(16.0, 46.0) * (double)hp.tempoScale;
-        s_tempoBias = hp.attackTempoBias * 0.65f + (float)rolHumanRand(-0.025, 0.045);
-    }
-    // 2 sóng điều hoà chu kỳ nguyên tố lệch pha riêng từng (máy + tài khoản) -> không bao giờ trùng chu kỳ
-    double focusPeriod = 251.0 + (double)(hp.seed % 397u);
-    double focusPhase = (double)(hp.seed & 0x3FFu) * 0.00613;
-    float focusWave = 0.99f + 0.08f * sinf((float)(nowT * (6.2831853 / focusPeriod) + focusPhase));
-    double moodPeriod = 593.0 + (double)((hp.seed >> 5) % 467u);
-    double moodPhase = (double)((hp.seed >> 9) & 0x3FFu) * 0.00613;
-    float moodWave = 1.00f + 0.08f * sinf((float)(nowT * (6.2831853 / moodPeriod) + moodPhase));
-
-    // Nhịp nghỉ đổi thế ngón tay ngắn tự nhiên sau chuỗi bắn dài (16..32 phát)
-    if (s_nextBreatherAt == 0) {
-        s_nextBreatherAt = MAX(16u, hp.breatherMinShots + 4u) + arc4random_uniform(MAX(6u, hp.breatherSpanShots));
-    }
-    s_shotStreakForBreather++;
-    float handShiftPause = 0.0f;
-    if (s_shotStreakForBreather >= s_nextBreatherAt) {
-        s_shotStreakForBreather = 0;
-        s_nextBreatherAt = MAX(16u, hp.breatherMinShots + 4u) + arc4random_uniform(MAX(6u, hp.breatherSpanShots));
-        double restMin = (hp.archetype == ROLArchetypeBurstAndRest) ? 0.20 : 0.13;
-        double restMax = (hp.archetype == ROLArchetypeBurstAndRest) ? 0.42 : 0.28;
-        handShiftPause = (float)rolHumanRand(restMin, restMax) * hp.tempoScale;
-    }
-    float jitter = (float)rolHumanAsymRand(0.02, 0.13, hp.seed) * hp.tempoScale;
-    if (hp.archetype == ROLArchetypeAgileTapper) {
-        jitter *= 0.82f;
-    } else if (hp.archetype == ROLArchetypeCautiousKiter) {
-        jitter *= 1.12f;
-    }
-    uint32_t pauseThresh = (uint32_t)lroundf(hp.microPauseProb * 55.0f);
-    if (pauseThresh < 5u) pauseThresh = 5u;
-    if (pauseThresh > 12u) pauseThresh = 12u;
-    float microPause = (arc4random_uniform(100) < pauseThresh) ? (float)rolHumanAsymRand(0.05, 0.17, hp.seed) * hp.tempoScale : 0.0f;
-    float total = (baseInterval * (0.92f + 0.08f * hp.tempoScale) + s_tempoBias * 0.6f + jitter * 0.65f) * focusWave * moodWave + microPause + handShiftPause;
-    return (total < 0.19f) ? 0.19f : total;
-}
-
-static void playHeroVisualAttackAnim(void *bootstrap, void *player, int atkAction, int skillId) {
-    if (!player || (uintptr_t)player <= 0x100000000) return;
-    if (atkAction <= 0) atkAction = 2;
-    if (g_offset_atkAction > 0) {
-        *(int32_t *)((uintptr_t)player + g_offset_atkAction) = atkAction;
-    }
-    if (g_offset_atkSkill > 0) {
-        *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = skillId;
-    }
-    bool alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
-    if (alreadyAtk) return;
-
-    @try {
-        if (PlayerController_PlayAttack) {
-            if (s_playAttackParamCount == 0) {
-                PlayerController_PlayAttack(player);
-            } else if (s_playAttackParamCount == 1) {
-                ((void (*)(void *, int))PlayerController_PlayAttack)(player, atkAction);
-            } else if (s_playAttackParamCount == 2) {
-                ((void (*)(void *, int, bool))PlayerController_PlayAttack)(player, atkAction, false);
-            }
-        }
-        alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
-        if (!alreadyAtk && PlayerController_PlayAttackNow) {
-            if (s_playAttackNowParamCount == 0) {
-                PlayerController_PlayAttackNow(player);
-            } else if (s_playAttackNowParamCount == 1) {
-                ((void (*)(void *, int))PlayerController_PlayAttackNow)(player, atkAction);
-            } else if (s_playAttackNowParamCount == 2) {
-                ((void (*)(void *, int, bool))PlayerController_PlayAttackNow)(player, atkAction, false);
-            }
-        }
-        alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
-        if (!alreadyAtk && PlayerController_PlayAction) {
-            if (s_playActionParamCount == 1) {
-                ((void (*)(void *, int))PlayerController_PlayAction)(player, atkAction);
-            } else if (s_playActionParamCount == 2) {
-                ((void (*)(void *, int, bool))PlayerController_PlayAction)(player, atkAction, false);
-            }
-        }
-    } @catch (id ex) {}
-}
-
-static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, TileCoord monCoord, int atkDir) {
-    if (!bootstrap || targetKey < 0) return false;
-    // CHẶN TUYỆT ĐỐI BẮN SKILL FARM QUÁI VÀO VỊ TRÍ NGƯỜI CHƠI KHÁC!
-    if (isPlayerEntityKey(bootstrap, targetKey) || isSummonKeyFromBootstrap(bootstrap, targetKey)) {
-        setAutoAttackTarget(bootstrap, -1, false);
-        return false;
-    }
-    if (!g_pkEngaged && g_offset_cfgPkHold > 0) {
-        *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = false;
-    }
-    void *lClient = getEffectiveLoginClient();
-    if (!lClient) return false;
-
-    // 0. Kiểm tra lại trạng thái sống & toạ độ THỜI GIAN THỰC ngay sát khoảnh khắc bắn:
-    //    - Nếu quái vừa chết (do mũi tên trước hoặc người khác KS) -> Hủy bắn ngay để chuyển mục tiêu mới tức thì!
-    //    - Nếu quái vừa bước đi 1-2 ô -> Cập nhật lại hướng mặt & cự ly thật để mũi tên không bao giờ bắn hụt vào chỗ cũ!
-    void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcs) : NULL;
-    if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
-        if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, targetKey)) {
-            setAutoAttackTarget(bootstrap, -1, false);
-            return false;
-        }
-        int liveTx = 0, liveTy = 0;
-        if (NpcManager_TryGetTile && NpcManager_TryGetTile(npcMgr, targetKey, &liveTx, &liveTy) && liveTx > 0 && liveTy > 0) {
-            monCoord.x = liveTx;
-            monCoord.y = liveTy;
-        }
-    }
-
-    bool heroUsingBow = isHeroUsingBow(bootstrap);
-    TileCoord heroPosLive = getHeroCurrentCoord(bootstrap);
-    if (heroUsingBow && heroPosLive.x > 0 && monCoord.x > 0) {
-        float liveBowDist = hypotf((float)(monCoord.x - heroPosLive.x), (float)(monCoord.y - heroPosLive.y));
-        // Server MU kiểm tra nghiêm ngặt cự ly cung/Triple Shot/Penetration <= 6 ô: vượt 5.88 ô là server huỷ sát thương!
-        if (liveBowDist > 5.88f) {
-            return false;
-        }
-    }
-
-    UnityVector3 mPos = {0, 0, 0};
-    if (player && PlayerController_TileCenter && monCoord.x > 0) {
-        mPos = PlayerController_TileCenter(player, monCoord.x, monCoord.y);
-        if (PlayerController_get_Position) {
-            UnityVector3 hPos = PlayerController_get_Position(player);
-            float dx = mPos.x - hPos.x;
-            float dz = mPos.z - hPos.z;
-            if (fabsf(dx) > 0.001f || fabsf(dz) > 0.001f) {
-                float deg = atan2f(dx, dz) * (180.0f / (float)M_PI);
-                if (deg < 0.0f) deg += 360.0f;
-                atkDir = (int)roundf(deg / 45.0f) % 8;
-                *(float *)((uintptr_t)player + 0x64) = deg;
-                *(float *)((uintptr_t)player + 0x1b0) = deg;
-                *(float *)((uintptr_t)player + 0x1bc) = deg;
-                *(uint8_t *)((uintptr_t)player + 0x1b8) = 1;
-            }
-        }
-    }
-
-    // 1. Đọc chính xác Mana (MP) hiện tại của nhân vật và chọn skill đã sở hữu & đủ Mana
-    int curMp = getHeroCurrentMp(bootstrap);
-    int chosenSkillIdx = -1;
-    const char *chosenSkillName = "Đánh thường";
-    int chosenSkillId = pickBestOwnedCombatSkill(bootstrap, curMp, &chosenSkillIdx, &chosenSkillName);
-
-    // Đồng bộ _aimTarget / _pendingTarget / _pkAuto và khoá vị trí mới nhất để RightButtonCast bắn chuẩn 100% tâm quái!
-    int curAimTgt = (g_offset_aimTarget > 0) ? *(int32_t *)((uintptr_t)bootstrap + g_offset_aimTarget) : -1;
-    setAutoAttackTarget(bootstrap, targetKey, true);
-    if (g_offset_pkAuto > 0) {
-        *(uint8_t *)((uintptr_t)bootstrap + g_offset_pkAuto) = 1;
-    }
-    if ((curAimTgt != targetKey || heroUsingBow) && GameBootstrap_ArmMonsterLock && monCoord.x > 0) {
-        @try { GameBootstrap_ArmMonsterLock(bootstrap, targetKey, mPos); } @catch (id ex) {}
-    }
-
-    if (chosenSkillId > 0) {
-        // CÓ SKILL & ĐỦ MANA: Ưu tiên SelectSkillBySend(sendId) để chọn đúng skill bất kể thứ tự phím nóng
-        static void *s_lastFireBootstrap = NULL;
-        if (bootstrap != s_lastFireBootstrap) {
-            s_lastFireBootstrap = bootstrap;
-            s_lastSelectedCombatSkillId = -1;
-        }
-        int curSel = (g_offset_selSkill > 0) ? *(int32_t *)((uintptr_t)bootstrap + g_offset_selSkill) : -99;
-        if (chosenSkillId != s_lastSelectedCombatSkillId || (chosenSkillIdx >= 0 && curSel != chosenSkillIdx)) {
-            if (chosenSkillId != s_lastSelectedCombatSkillId) {
-                ROL_Log(@"[ROLAuto Combat] ✨ TỰ ĐỘNG CHỌN SKILL [%s] (id=%d, slot=%d, MP=%d)",
-                        chosenSkillName, chosenSkillId, chosenSkillIdx, curMp);
-            }
-            s_lastSelectedCombatSkillId = chosenSkillId;
-            if (GameBootstrap_SelectSkillBySend) {
-                @try { GameBootstrap_SelectSkillBySend(bootstrap, chosenSkillId); } @catch (id ex) {}
-            } else if (chosenSkillIdx >= 0 && GameBootstrap_SelectSkillHotkey) {
-                @try { GameBootstrap_SelectSkillHotkey(bootstrap, chosenSkillIdx); } @catch (id ex) {}
-            }
-            if (chosenSkillIdx >= 0 && g_offset_selSkill > 0) {
-                *(int32_t *)((uintptr_t)bootstrap + g_offset_selSkill) = chosenSkillIdx;
-            }
-        }
-
-        if (!isHelperActive(bootstrap)) {
-            if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
-                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
-                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
-            }
-            if (player && g_offset_atkSkill > 0) {
-                *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = chosenSkillId;
-            }
-            bool isDirectionalOrAreaSkill = (heroUsingBow || chosenSkillId == 24 || chosenSkillId == 52 || chosenSkillId == 235 ||
-                                             chosenSkillId == 41 || chosenSkillId == 42 || chosenSkillId == 232 ||
-                                             chosenSkillId == 9 || chosenSkillId == 10 || chosenSkillId == 56 || chosenSkillId == 236);
-            uint64_t preSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
-
-            // ƯU TIÊN SỐ 1: Gọi GameBootstrap.RightButtonCast để kích hoạt chuẩn CastAreaSkill -> SendDurationSkill + SkillArcRiders -> SendMultiAttack!
-            if (GameBootstrap_RightButtonCast) {
-                @try { GameBootstrap_RightButtonCast(bootstrap); } @catch (id ex) {}
-            }
-            uint64_t postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
-            if (postSent == preSent && GameBootstrap_UpdatePendingAttack) {
-                @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
-                postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
-            }
-            if (postSent == preSent && !isDirectionalOrAreaSkill && GameBootstrap_DutySkillAction) {
-                @try { GameBootstrap_DutySkillAction(bootstrap, chosenSkillId); } @catch (id ex) {}
-                postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
-            }
-            if (postSent == preSent && !isDirectionalOrAreaSkill && MuLoginClient_SendSkill) {
-                int skillAtkAction = (player && g_offset_atkAction > 0) ? *(int *)((uintptr_t)player + g_offset_atkAction) : 0;
-                playHeroVisualAttackAnim(bootstrap, player, skillAtkAction, chosenSkillId);
-                @try {
-                    int skillDist = (heroPosLive.x > 0 && monCoord.x > 0)
-                        ? (int)roundf(hypotf((float)(monCoord.x - heroPosLive.x), (float)(monCoord.y - heroPosLive.y)))
-                        : 1;
-                    if (skillDist < 1) skillDist = 1;
-                    if (skillDist > 15) skillDist = 15;
-                    if (s_sendSkillParamCount == 3) {
-                        MuLoginClient_SendSkill(lClient, chosenSkillId, targetKey, skillDist);
-                    } else if (s_sendSkillParamCount == 2) {
-                        ((void (*)(void *, int, int))MuLoginClient_SendSkill)(lClient, chosenSkillId, targetKey);
-                    } else if (s_sendSkillParamCount == 1) {
-                        ((void (*)(void *, int))MuLoginClient_SendSkill)(lClient, chosenSkillId);
-                    }
-                } @catch (id ex) {}
-            }
-        }
-        return true;
-    } else {
-        // HẾT MANA HOẶC CHƯA CÓ SKILL: BẮN THƯỜNG / ĐÁNH THƯỜNG CÓ ĐẦY ĐỦ ANIMATION ENGINE
-        if (s_lastSelectedCombatSkillId != 0) {
-            s_lastSelectedCombatSkillId = 0;
-            ROL_Log(@"[ROLAuto Combat] 🏹 Chuyển sang BẮN THƯỜNG / ĐÁNH THƯỜNG (MP=%d, bỏ chọn skill)", curMp);
-            if (GameBootstrap_SelectSkillHotkey) {
-                @try { GameBootstrap_SelectSkillHotkey(bootstrap, -1); } @catch (id ex) {}
-            }
-            if (g_offset_selSkill > 0) {
-                *(int32_t *)((uintptr_t)bootstrap + g_offset_selSkill) = -1;
-            }
-        }
-        if (player && g_offset_atkSkill > 0) {
-            *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = 0;
-        }
-        if (curMp < 5) {
-            static NSTimeInterval s_lastFireDrinkMp = 0;
-            NSTimeInterval nowMp = [NSDate timeIntervalSinceReferenceDate];
-            if (nowMp - s_lastFireDrinkMp >= 0.65) {
-                s_lastFireDrinkMp = nowMp;
-                if (GameBootstrap_TryDrinkManaPotion) {
-                    @try { GameBootstrap_TryDrinkManaPotion(bootstrap); } @catch (id ex) {}
-                } else if (GameBootstrap_HelperDrinkMpPotion) {
-                    @try { GameBootstrap_HelperDrinkMpPotion(bootstrap, 0); } @catch (id ex) {}
-                }
-            }
-        }
-
-        if (!isHelperActive(bootstrap)) {
-            if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
-                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
-                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
-            }
-            int atkAction = (player && g_offset_atkAction > 0) ? *(int *)((uintptr_t)player + g_offset_atkAction) : 0;
-            if (atkAction <= 0) atkAction = 2;
-            uint64_t preSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
-
-            // Thử kích hoạt chuỗi đánh thường native của GameBootstrap trước để động tác vung vũ khí/giương cung chuẩn xác 100% trên màn hình!
-            if (GameBootstrap_MeleeAttackAction) {
-                @try {
-                    if (s_meleeAttackParamCount == 0) {
-                        GameBootstrap_MeleeAttackAction(bootstrap);
-                    } else if (s_meleeAttackParamCount == 1) {
-                        ((void (*)(void *, int))GameBootstrap_MeleeAttackAction)(bootstrap, targetKey);
-                    }
-                } @catch (id ex) {}
-            }
-            uint64_t postSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
-            if (postSent == preSent && GameBootstrap_UpdatePendingAttack) {
-                @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
-                postSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
-            }
-            playHeroVisualAttackAnim(bootstrap, player, atkAction, 0);
-            if (postSent == preSent && MuLoginClient_SendAttack) {
-                @try {
-                    if (s_sendAttackParamCount == 3) {
-                        MuLoginClient_SendAttack(lClient, targetKey, atkAction, atkDir);
-                    } else if (s_sendAttackParamCount == 2) {
-                        ((void (*)(void *, int, int))MuLoginClient_SendAttack)(lClient, targetKey, atkAction);
-                    } else if (s_sendAttackParamCount == 1) {
-                        ((void (*)(void *, int))MuLoginClient_SendAttack)(lClient, targetKey);
-                    }
-                } @catch (id ex) {}
-            }
-        }
-        return true;
-    }
-}
-
-static NSTimeInterval s_globalLastMonsterSeenTime = 0;
-
-// ==============================================================================
-// TÌM VỊ TRÍ ĐỨNG BẮN / TẤN CÔNG NÉ VẬT CẢN (CLEAR SHOT COMBAT STANCE)
-// Tự động quét vòng cung quanh quái để chọn ô đứng có tầm nhìn thẳng 100% không vướng cây/đá
-// ==============================================================================
-static TileCoord findClearShotStance(void *bootstrap, TileCoord heroCoord, TileCoord monCoord, float desiredDist) {
-    if (!bootstrap || monCoord.x <= 0 || monCoord.y <= 0) return monCoord;
-
-    // 1. Nếu từ vị trí hiện tại đã có tầm nhìn thẳng tới quái và đã đứng trong đúng cự ly desiredDist:
-    // Giữ nguyên vị trí hiện tại, không cần di chuyển thêm!
-    float curDist = hypotf((float)(monCoord.x - heroCoord.x), (float)(monCoord.y - heroCoord.y));
-    if (curDist <= desiredDist && SafeAStar::hasLineOfSight(bootstrap, heroCoord, monCoord, false)) {
-        return heroCoord;
-    }
-
-    // 2. Thử vị trí trên vector hero -> quái có độ lệch góc tiếp cận riêng theo cá tính từng máy (tránh 15 máy đứng chung đường thẳng)
-    float dx = (float)(heroCoord.x - monCoord.x);
-    float dy = (float)(heroCoord.y - monCoord.y);
-    float len = hypotf(dx, dy);
-    if (len > 0.01f) {
-        ROLHumanPersona stancePersona = getHumanPersona([ROLSettings shared]);
-        float baseAng = atan2f(dy, dx);
-        float biasRad = (stancePersona.approachAngleBiasDeg + (float)rolHumanRand(-8.0, 8.0)) * (3.14159265f / 180.0f);
-        float ang = baseAng + biasRad;
-        TileCoord directCandidate = {
-            monCoord.x + (int)roundf(cosf(ang) * desiredDist),
-            monCoord.y + (int)roundf(sinf(ang) * desiredDist)
-        };
-        directCandidate = SafeAStar::snapToWalkable(bootstrap, directCandidate);
-        if (SafeAStar::isRawWalkable(bootstrap, directCandidate.x, directCandidate.y) &&
-            SafeAStar::hasLineOfSight(bootstrap, directCandidate, monCoord, false)) {
-            return directCandidate;
-        }
-    }
-
-    // 3. Nếu đường thẳng bị cây/đá chắn: Quét vòng cung quanh quái ở cự ly gần (desiredDist xuống 1.0 ô)
-    // để tìm vị trí né vật cản có TẦM NHÌN BẮN THẲNG và đường đi tự nhiên từ hero!
-    TileCoord bestStance = { -1, -1 };
-    float bestScore = 9999.0f;
-
-    // Quét 16 hướng xung quanh quái vật với điểm lệch góc ngẫu nhiên nhỏ cho tự nhiên như người chơi thật
-    int startStep = (int)arc4random_uniform(16);
-    float minR = MAX(1.0f, desiredDist - 1.2f);
-    for (int s = 0; s < 16; s++) {
-        int step = (startStep + s) % 16;
-        float angle = (float)step * (2.0f * (float)M_PI / 16.0f);
-        for (float r = desiredDist; r >= minR; r -= 0.7f) {
-            int cx = monCoord.x + (int)roundf(cosf(angle) * r);
-            int cy = monCoord.y + (int)roundf(sinf(angle) * r);
-            if (cx < 0 || cx > 255 || cy < 0 || cy > 255) continue;
-            if (!SafeAStar::isRawWalkable(bootstrap, cx, cy)) continue;
-
-            TileCoord cand = { cx, cy };
-            // Điểm này BẮT BUỘC phải có tầm nhìn thẳng tới quái (không vướng cây/đá/tường)!
-            if (!SafeAStar::hasLineOfSight(bootstrap, cand, monCoord, false)) continue;
-
-            // Tính điểm: ưu tiên điểm gần hero nhất và cự ly gần desiredDist nhất + jitter rất nhẹ tránh lặp 1 ô cố định
-            float dHero = hypotf((float)(cx - heroCoord.x), (float)(cy - heroCoord.y));
-            float dMon = hypotf((float)(cx - monCoord.x), (float)(cy - monCoord.y));
-            float score = dHero + fabsf(dMon - desiredDist) * 0.7f + (arc4random_uniform(6) * 0.05f);
-
-            if (score < bestScore) {
-                bestScore = score;
-                bestStance = cand;
-            }
-        }
-    }
-
-    if (bestStance.x > 0 && bestStance.y > 0) {
-        return bestStance;
-    }
-
-    // Fallback: Nếu không tìm được điểm bắn thẳng hoàn hảo, snap về ô walkable gần quái nhất
-    return SafeAStar::snapToWalkable(bootstrap, monCoord);
-}
-
-// ==============================================================================
-// HÀM DÙNG CHUNG: ƯU TIÊN NHẶT ĐỒ LÀ TRÊN HẾT (Ngọc > Đồ quý > +3 Op > Zen > Đồ thường)
-// Dùng chung cho cả đang farm bãi lẫn đang di chuyển hành lang ngoài thành.
-// ==============================================================================
-static int s_priorityWalkDropKey = -1;
-static NSTimeInterval s_priorityWalkDropSince = 0;
-static float s_priorityWalkDropMinDist = 9999.0f;
-
-static bool rolExecutePriorityDropWalk(
-    void *self,
-    ROLSettings *cfg,
-    NSTimeInterval now,
-    ROLDropCandidate *bestItem,
-    ROLDropCandidate *bestMoney,
-    TileCoord boundAnchor,
-    float maxAnchorDrift,
-    bool isCriticalDanger
-) {
-    if (!self || !cfg || !bestItem || !bestMoney || isCriticalDanger) {
-        s_priorityWalkDropKey = -1;
-        s_priorityWalkDropSince = 0;
-        s_priorityWalkDropMinDist = 9999.0f;
-        return false;
-    }
-
-    bool checkBound = (maxAnchorDrift < 500.0f && boundAnchor.x > 0 && boundAnchor.y > 0);
-    bool itemWithinBound = (bestItem->key >= 0) &&
-        (!checkBound || hypotf((float)(bestItem->coord.x - boundAnchor.x), (float)(bestItem->coord.y - boundAnchor.y)) <= maxAnchorDrift);
-    bool moneyWithinBound = (bestMoney->key >= 0) &&
-        (!checkBound || hypotf((float)(bestMoney->coord.x - boundAnchor.x), (float)(bestMoney->coord.y - boundAnchor.y)) <= maxAnchorDrift);
-
-    bool hasRareItem = (bestItem->key >= 0 && bestItem->tier >= 2 && itemWithinBound);
-    bool hasZenDrop = (bestMoney->key >= 0 && moneyWithinBound);
-    bool hasNormalItemDrop = (bestItem->key >= 0 && bestItem->tier < 2 && itemWithinBound);
-
-    // BẢO VỆ NHÂN VẬT LEVEL THẤP (< Lv 80): KHÔNG LAO VÀO GẦN QUÁI VƯỢT CẤP CHỈ ĐỂ NHẶT ZEN / ĐỒ THƯỜNG!
-    if (cfg.heroLevel > 0 && cfg.heroLevel < 80) {
-        if (hasZenDrop && rolMinDistToLiveDangerMonsters(bestMoney->coord, now, NULL) <= 6.2f) {
-            hasZenDrop = false;
-        }
-        if (hasNormalItemDrop && rolMinDistToLiveDangerMonsters(bestItem->coord, now, NULL) <= 6.2f) {
-            hasNormalItemDrop = false;
-        }
-        if (hasRareItem) {
-            int maxDangLvl = 0;
-            float dRare = rolMinDistToLiveDangerMonsters(bestItem->coord, now, &maxDangLvl);
-            if (dRare <= 3.8f && (getHeroHpPercent() < 68.0f || maxDangLvl >= (int)cfg.heroLevel + 5)) {
-                hasRareItem = false;
-            }
-        }
-    }
-
-    if (!(hasRareItem || hasZenDrop || hasNormalItemDrop)) {
-        s_priorityWalkDropKey = -1;
-        s_priorityWalkDropSince = 0;
-        s_priorityWalkDropMinDist = 9999.0f;
-        return false;
-    }
-
-    ROLDropCandidate *chosenDrop = hasRareItem ? bestItem : (hasZenDrop ? bestMoney : bestItem);
-    if (!chosenDrop || chosenDrop->key < 0) return false;
-
-    if (s_priorityWalkDropKey == chosenDrop->key) {
-        if (chosenDrop->dist < s_priorityWalkDropMinDist - 0.4f) {
-            s_priorityWalkDropMinDist = chosenDrop->dist;
-            s_priorityWalkDropSince = now;
-        } else if (now - s_priorityWalkDropSince > 5.2) {
-            blacklistDropKey(chosenDrop->key, now + 15.0);
-            ROL_Log(@"[ROLAuto Loot] ⚠️ Drop key=%d (%@) kẹt địa hình (>5.2s) -> Blacklist 15s!",
-                    chosenDrop->key, chosenDrop->name ?: @"Item");
-            s_priorityWalkDropKey = -1;
-            s_priorityWalkDropSince = 0;
-            s_priorityWalkDropMinDist = 9999.0f;
-            return false;
-        }
-    } else {
-        s_priorityWalkDropKey = chosenDrop->key;
-        s_priorityWalkDropSince = now;
-        s_priorityWalkDropMinDist = chosenDrop->dist;
-    }
-
-    static NSTimeInterval s_lastDropChooseLog = 0;
-    if (now - s_lastDropChooseLog >= 3.0) {
-        s_lastDropChooseLog = now;
-        ROL_Log(@"[ROLAuto LootDecide] Ưu tiên nhặt: rare=%d(tier=%d) zen=%d norm=%d key=%d dist=%.1f",
-                hasRareItem ? 1 : 0, bestItem->tier, hasZenDrop ? 1 : 0, hasNormalItemDrop ? 1 : 0,
-                chosenDrop->key, chosenDrop->dist);
-    }
-
-    // Nếu vật phẩm/Zen đã nằm gọn ngay dưới chân trong tầm nhặt tức thì (<= 2.15 ô với Zen/đồ thường, <= 1.75 ô với đồ quý):
-    // để scanGroundDrops nhặt gọn trên đà đánh mà KHÔNG Halt ngắt nhịp xả skill diệt quái!
-    float walkCutoff = (chosenDrop->tier >= 3) ? 1.75f : 2.15f;
-    if (chosenDrop->dist <= walkCutoff) {
-        return false;
-    }
-
-    stopHelperOnlyIfActive(self);
-    stepTowardsTarget(self, cfg.currentCoord, chosenDrop->coord);
-
-    if (chosenDrop->tier >= 4) {
-        g_statusText = [NSString stringWithFormat:@"💎 [NGỌC QUÝ] Nhặt %@ (cự ly %.1f ô)...",
-                        chosenDrop->name ?: @"Ngọc Quý", chosenDrop->dist];
-    } else if (chosenDrop->tier == 3) {
-        g_statusText = [NSString stringWithFormat:@"✨ [ĐỒ QUÝ] Nhặt %@ (cự ly %.1f ô)...",
-                        chosenDrop->name ?: @"Đồ Quý", chosenDrop->dist];
-    } else if (chosenDrop->tier == 2) {
-        g_statusText = [NSString stringWithFormat:@"⭐ [+3 CÓ OP] Nhặt %@ (cự ly %.1f ô)...",
-                        chosenDrop->name ?: @"Đồ +3", chosenDrop->dist];
-    } else if (chosenDrop->isMoney) {
-        g_statusText = [NSString stringWithFormat:@"💰 Di chuyển nhặt Zen (cự ly %.1f ô)...", chosenDrop->dist];
-    } else {
-        g_statusText = [NSString stringWithFormat:@"🎒 Nhặt %@ (cự ly %.1f ô)...",
-                        chosenDrop->name ?: @"Vật phẩm", chosenDrop->dist];
-    }
-    return true;
-}
-
-static bool tryRunPatrolCombatOrLoot(
-    void *self,
-    void *player,
-    ROLSettings *cfg,
-    NSTimeInterval now,
-    float scanRange,
-    float lootWalkRange,
-    NSString *combatLabel,
-    NSTimeInterval *ioLastMonSeen,
-    bool *ioWasInCombat,
-    NSTimeInterval *ioEngagePoll,
-    int *ioTrackedKey,
-    NSTimeInterval *ioTrackedSince
-) {
-    if (!self || !player) return false;
-
-    // 0. UỐNG MÁU & MANA KHẨN CẤP (NGƯỠNG & NHỊP RIÊNG BIỆT TỪNG MÁY THEO ROLHumanPersona — CHỐNG SPAM 60 FPS)
-    ROLHumanPersona potPersona = getHumanPersona(cfg);
-    float heroHpPctStart = getHeroHpPercent();
-    float heroMpPctStart = getHeroMpPercent();
-    static NSTimeInterval s_lastEmergencyHpPotion = 0;
-    static NSTimeInterval s_lastEmergencyMpPotion = 0;
-    static float s_hpThreshJitter = 0.0f;
-    static float s_mpThreshJitter = 0.0f;
-    static double s_hpCoolJitter = 0.0;
-    static double s_mpCoolJitter = 0.0;
-    if (s_hpThreshJitter <= 0.0f) {
-        s_hpThreshJitter = potPersona.hpPotionBasePct + (float)rolHumanRand(-3.5, 3.5);
-        s_mpThreshJitter = potPersona.mpPotionBasePct + (float)rolHumanRand(-4.0, 4.0);
-        s_hpCoolJitter = (double)potPersona.potionCoolBaseSec * rolHumanRand(0.80, 1.22);
-        s_mpCoolJitter = (double)potPersona.potionCoolBaseSec * rolHumanRand(0.85, 1.28);
-    }
-    @try {
-        if (heroHpPctStart < s_hpThreshJitter && now - s_lastEmergencyHpPotion >= s_hpCoolJitter) {
-            s_lastEmergencyHpPotion = now;
-            s_hpThreshJitter = fminf(84.0f, fmaxf(64.0f, potPersona.hpPotionBasePct + (float)rolHumanRand(-4.5, 4.5)));
-            s_hpCoolJitter = MAX(0.55, (double)potPersona.potionCoolBaseSec * rolHumanRand(0.78, 1.32));
-            if (GameBootstrap_HelperDrinkHpPotion) GameBootstrap_HelperDrinkHpPotion(self);
-        }
-        if (heroMpPctStart < s_mpThreshJitter && now - s_lastEmergencyMpPotion >= s_mpCoolJitter) {
-            s_lastEmergencyMpPotion = now;
-            s_mpThreshJitter = fminf(56.0f, fmaxf(30.0f, potPersona.mpPotionBasePct + (float)rolHumanRand(-5.0, 5.0)));
-            s_mpCoolJitter = MAX(0.58, (double)potPersona.potionCoolBaseSec * rolHumanRand(0.82, 1.36));
-            if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-            else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
-        }
-    } @catch (id ex) {}
-
-    // Tự động duy trì Chiêu 220 (Elf) & Swell Life 48 (DK)
-    tryBuffElfSkill220(self);
-    tryBuffDkSwellLife(self);
-
-    int curAutoTgt = (g_offset_aimTarget > 0) ? *(int32_t *)((uintptr_t)self + g_offset_aimTarget) : -1;
-    void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)self + g_offset_npcs) : NULL;
-    if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
-        if (curAutoTgt >= 0 && ((NpcManager_IsDead && NpcManager_IsDead(npcMgr, curAutoTgt)) ||
-                                isSummonMonsterEntity(npcMgr, curAutoTgt, -1) ||
-                                isPlayerEntityKey(self, curAutoTgt))) {
-            setAutoAttackTarget(self, -1, false);
-            curAutoTgt = -1;
-        }
-        int curHelperTgt = (g_offset_helperTarget > 0) ? *(int32_t *)((uintptr_t)self + g_offset_helperTarget) : -1;
-        if (curHelperTgt >= 0 && (isSummonMonsterEntity(npcMgr, curHelperTgt, -1) || isPlayerEntityKey(self, curHelperTgt))) {
-            setAutoAttackTarget(self, -1, false);
-            curAutoTgt = -1;
-        }
-    }
-
-    // 1. Quét đồ & Zen trong vùng nhặt (chỉ chạy khi không Tắt Nhặt và không bật Auto Cỏ Lv cao)
-    ROLDropCandidate bestItem, bestMoney;
-    initDropCandidate(&bestItem);
-    initDropCandidate(&bestMoney);
-    int immPicked = 0;
-    if (cfg.lootMode != 2 && !(cfg.highLevelGrassAuto && cfg.heroLevel >= 80)) {
-        scanGroundDrops(self, cfg.currentCoord, lootWalkRange, &bestItem, &bestMoney, &immPicked);
-    }
-
-    // 2. Cấu hình cự ly tác chiến tối ưu (Đánh xa bắn ngay ở cự ly 4.6-5.6 ô, không lãng phí 2-3s chạy áp sát cận chiến!)
-    float effAtkRange = 4.2f;
-    float approachStopDist = 3.2f;
-    float approachStartDist = 4.2f;
-    NSString *hClass = s_lastKnownHeroClass ? [s_lastKnownHeroClass lowercaseString] : @"";
-    bool usingBow = isHeroUsingBow(self);
-    if (usingBow) {
-        effAtkRange = 5.55f;      // Chuẩn trần tầm bắn thực tế <= 6 ô của MU Server -> 100% tên trúng đích, không bắn hụt ở rìa 6.4-7.8 ô!
-        approachStopDist = 4.80f; // Dừng ở 4.8 ô khi đã có LOS để quái nhúc nhích 0.5-1 ô vẫn nằm trọn trong tầm cung
-        approachStartDist = 5.55f;
-    } else if ([hClass containsString:@"wizard"] || [hClass containsString:@"pháp sư"]) {
-        effAtkRange = 5.5f;
-        approachStopDist = 4.6f;
-        approachStartDist = 5.5f;
-    } else if ([hClass containsString:@"knight"] || [hClass containsString:@"chiến binh"]) {
-        effAtkRange = 2.0f;
-        approachStopDist = 1.3f;
-        approachStartDist = 1.9f;
-    } else if (cfg.attackRange >= 2.0f && cfg.attackRange <= 5.8f) {
-        effAtkRange = cfg.attackRange;
-        approachStopDist = MAX(1.2f, effAtkRange - 0.8f);
-        approachStartDist = effAtkRange;
-    }
-
-    if (GameBootstrap_get_AttackRange) {
-        @try {
-            float nativeRng = GameBootstrap_get_AttackRange(self);
-            if (!usingBow && ![hClass containsString:@"wizard"] && ![hClass containsString:@"pháp sư"]) {
-                // Cận chiến DK: KHÔNG để nativeRng vượt quá 2.15 ô tránh đánh xa không chạm người quái!
-                if (nativeRng >= 1.2f && nativeRng <= 2.15f) {
-                    effAtkRange = nativeRng;
-                    approachStopDist = MIN(approachStopDist, MAX(1.1f, effAtkRange - 0.55f));
-                    approachStartDist = effAtkRange;
-                }
-            }
-        } @catch (id ex) {}
-    }
-
-    bool heroUnderAtk = isHeroActivelyTakingDamage();
-    int monNear = 0;
-    @try { if (GameBootstrap_HelperMonstersNear) monNear = GameBootstrap_HelperMonstersNear(self); } @catch (id ex) {}
-    int atkNear = 0;
-    @try { if (GameBootstrap_HelperAttackersNear) atkNear = GameBootstrap_HelperAttackersNear(self); } @catch (id ex) {}
-    bool isAttacking = (player && PlayerController_get_IsAttacking ? PlayerController_get_IsAttacking(player) : false);
-
-    // Quét quái vật trong phạm vi quan sát có tầm nhìn thẳng (không vướng tường chắn)
-    int nearestKey = -1;
-    TileCoord nearestMonCoord = {0, 0};
-    int scanMonCount = scanMonstersNearHero(self, cfg.currentCoord, scanRange, &nearestKey, &nearestMonCoord);
-    float monDist = (nearestMonCoord.x > 0) ? hypotf((float)(nearestMonCoord.x - cfg.currentCoord.x), (float)(nearestMonCoord.y - cfg.currentCoord.y)) : 9999.0f;
-    int curM = getCurrentMapIndex(self);
-    bool hasDirectLos = (nearestKey >= 0 && nearestMonCoord.x > 0) ?
-        ((monDist <= 1.5f || heroUnderAtk || atkNear > 0) ? true : SafeAStar::hasLineOfSight(self, cfg.currentCoord, nearestMonCoord, false)) : false;
-
-    bool isWizardHero = ([hClass containsString:@"wizard"] || [hClass containsString:@"soul"] ||
-                         [hClass containsString:@"pháp sư"] || [hClass containsString:@"phù thủy"]);
-    bool isRangedOrMagicHero = (usingBow || isWizardHero);
-    int maxSafeCombatLvl = 999;
-    int heroArmorCombatPcs = 5;
-    bool lowLvlHitRunActive = getLowLevelFarmerMaxSafeMonLevel(self, cfg, &maxSafeCombatLvl, &heroArmorCombatPcs);
-
-    // Mối đe doạ cận chiến nguy hiểm (quái vật đứng sát bên người <= 4.5 ô hoặc đang cắn hero hoặc hero đang mất máu):
-    bool hasCloseMonsterDanger = (nearestKey >= 0 && (monDist <= 4.5f || atkNear > 0 || heroUnderAtk));
-    bool dangerMonFresh = (lowLvlHitRunActive && s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5));
-    bool fightingHigherLvlMon = (lowLvlHitRunActive &&
-                                 ((nearestKey >= 0 && s_lastSelectedTargetMonLevel > maxSafeCombatLvl) ||
-                                  (dangerMonFresh && s_lastScanDangerMon.monLevel > maxSafeCombatLvl && s_lastScanDangerMon.dist <= 5.8f)));
-    if (fightingHigherLvlMon) {
-        if (usingBow) {
-            approachStopDist = 5.30f; // Giữ cự ly Hit-and-Run 5.0-5.55 ô (vừa ngoài tầm vung tay quái, vừa trong trần 6.0 ô của Server!)
-        } else if (isWizardHero) {
-            approachStopDist = 4.95f;
-        }
-    }
-
-    // ==============================================================================
-    // GIAI ĐOẠN 0: RÚT KHẨN CẤP BẢO TOÀN MẠNG SỐNG (CHỈ KHI MÁU CẠN KỊCH SÀN HOẶC BOSS CHÊNH QUÁ LỚN!)
-    // - Quái vượt cấp thông thường: ĐƯỢC ĐÁNH CHỦ ĐỘNG BẰNG HIT-AND-RUN ở Giai Đoạn 2 bên dưới!
-    // - Chỉ rút khẩn cấp khi máu nguy kịch (< 28% còn máu hoặc < 38% hết bình máu đang bị đánh) hoặc gặp Boss vượt trần > +15..22 cấp!
-    // ==============================================================================
-    {
-        static NSTimeInterval s_evadeCommitUntil = 0;
-        static TileCoord s_evadeCommitTarget = { 0, 0 };
-        static int s_evadeLastMonLvl = 0;
-        static int s_evadeLastMaxSafe = 0;
-
-        int maxSafeMonLvl = maxSafeCombatLvl;
-        int heroArmorPcs = heroArmorCombatPcs;
-        bool lowLvlEvasionOn = lowLvlHitRunActive;
-        if (lowLvlEvasionOn) {
-            bool dangerFresh = dangerMonFresh;
-            int maxHuntableOverLvl = maxSafeMonLvl + (isRangedOrMagicHero ? 22 : 15);
-            bool hasOverLvlDanger = (dangerFresh &&
-                                     (s_lastScanDangerMon.dist <= 7.0f || ((heroUnderAtk || atkNear > 0) && s_lastScanDangerMon.dist <= 9.0f)) &&
-                                     s_lastScanDangerMon.monLevel > maxHuntableOverLvl);
-            float criticalHpFloor = (getRemainingHpCount(self) > 0) ? 28.0f : 42.0f;
-            bool hasLowHpPanic = (cfg.heroLevel < 80 &&
-                                  heroHpPctStart > 0.0f && heroHpPctStart < criticalHpFloor &&
-                                  (heroUnderAtk || atkNear > 0) &&
-                                  ((nearestKey >= 0 && monDist <= 5.5f) || dangerFresh));
-
-            // Kiểm tra xem đang trong đợt rút hồi máu khẩn cấp hay chưa
-            float curMinDangerDist = rolMinDistToLiveDangerMonsters(cfg.currentCoord, now, NULL);
-            if (s_evadeCommitUntil > 0 && now < s_evadeCommitUntil && s_evadeCommitTarget.x > 0) {
-                float dToCommit = hypotf((float)(cfg.currentCoord.x - s_evadeCommitTarget.x), (float)(cfg.currentCoord.y - s_evadeCommitTarget.y));
-                bool clearOfDanger = (!hasOverLvlDanger || curMinDangerDist >= 8.5f) && !hasLowHpPanic;
-                if (dToCommit <= 2.0f && clearOfDanger) {
-                    s_evadeCommitUntil = 0;
-                    s_evadeCommitTarget = (TileCoord){ 0, 0 };
-                }
-            } else if (now >= s_evadeCommitUntil) {
-                s_evadeCommitUntil = 0;
-                s_evadeCommitTarget = (TileCoord){ 0, 0 };
-            }
-
-            bool needRecomputeEscape = false;
-            if (hasOverLvlDanger || hasLowHpPanic) {
-                if (s_evadeCommitTarget.x <= 0 || now >= s_evadeCommitUntil) {
-                    needRecomputeEscape = true;
-                } else {
-                    float dCommitToAnyDanger = rolMinDistToLiveDangerMonsters(s_evadeCommitTarget, now, NULL);
-                    float dThreatToCommit = hasOverLvlDanger
-                        ? hypotf((float)(s_evadeCommitTarget.x - s_lastScanDangerMon.coord.x),
-                                 (float)(s_evadeCommitTarget.y - s_lastScanDangerMon.coord.y))
-                        : 999.0f;
-                    if (fminf(dCommitToAnyDanger, dThreatToCommit) < 5.5f) {
-                        needRecomputeEscape = true;
-                    }
-                }
-            }
-
-            if (needRecomputeEscape || (s_evadeCommitUntil > 0 && now < s_evadeCommitUntil && s_evadeCommitTarget.x > 0)) {
-                int threatKey = hasOverLvlDanger ? s_lastScanDangerMon.key : nearestKey;
-                TileCoord threatCoord = hasOverLvlDanger ? s_lastScanDangerMon.coord : nearestMonCoord;
-                float threatDist = hasOverLvlDanger ? s_lastScanDangerMon.dist : monDist;
-                int threatMonType = hasOverLvlDanger ? s_lastScanDangerMon.monType : -1;
-                int threatMonLvl = hasOverLvlDanger ? s_lastScanDangerMon.monLevel : s_evadeLastMonLvl;
-
-                if (heroHpPctStart < 85.0f && GameBootstrap_HelperDrinkHpPotion) {
-                    @try { GameBootstrap_HelperDrinkHpPotion(self); } @catch (id ex) {}
-                }
-
-                if (*ioWasInCombat || curAutoTgt >= 0) {
-                    *ioWasInCombat = false;
-                    setAutoAttackTarget(self, -1, false);
-                    curAutoTgt = -1;
-                    *ioTrackedKey = -1;
-                    *ioTrackedSince = 0;
-                }
-                stopHelperOnlyIfActive(self);
-                if (threatKey >= 0 && hasOverLvlDanger) {
-                    blacklistMonsterKey(threatKey, now + 14.0);
-                }
-
-                if (needRecomputeEscape) {
-                    TileCoord townSafe = (curM == 3) ? (TileCoord){160, 152} :
-                                         ((curM == 0) ? (TileCoord){130, 127} :
-                                         ((curM == 2) ? (TileCoord){209, 40} : cfg.targetSpot));
-                    float dxAway = (float)(cfg.currentCoord.x - threatCoord.x);
-                    float dyAway = (float)(cfg.currentCoord.y - threatCoord.y);
-                    float lenAway = hypotf(dxAway, dyAway);
-                    if (lenAway < 0.1f) {
-                        dxAway = (float)(townSafe.x - cfg.currentCoord.x);
-                        dyAway = (float)(townSafe.y - cfg.currentCoord.y);
-                        lenAway = hypotf(dxAway, dyAway);
-                        if (lenAway < 0.1f) { dxAway = -1.0f; dyAway = -1.0f; lenAway = 1.4f; }
-                    }
-                    float baseAngle = atan2f(dyAway, dxAway);
-                    static const float kAnglesDeg[13] = {
-                        0.0f, 25.0f, -25.0f, 50.0f, -50.0f, 75.0f, -75.0f,
-                        105.0f, -105.0f, 135.0f, -135.0f, 165.0f, 180.0f
-                    };
-                    TileCoord bestEscape = townSafe;
-                    float bestEscapeScore = -99999.0f;
-                    for (int ai = 0; ai < 13; ai++) {
-                        float rad = baseAngle + kAnglesDeg[ai] * (3.14159265f / 180.0f);
-                        for (int stepDist = 9; stepDist >= 5; stepDist -= 2) {
-                            int ex = cfg.currentCoord.x + (int)roundf(cosf(rad) * (float)stepDist);
-                            int ey = cfg.currentCoord.y + (int)roundf(sinf(rad) * (float)stepDist);
-                            if (ex <= 5 || ex >= 250 || ey <= 5 || ey >= 250) continue;
-                            if (!SafeAStar::isRawWalkable(self, ex, ey)) continue;
-                            TileCoord cand = { ex, ey };
-                            bool isHardWall = false;
-                            float wallPen = 0.0f;
-                            SafeAStar::evaluateTileSafety(self, ex, ey, isHardWall, wallPen);
-                            float dFromPrimary = hypotf((float)(ex - threatCoord.x), (float)(ey - threatCoord.y));
-                            float dFromAllDanger = rolMinDistToLiveDangerMonsters(cand, now, NULL);
-                            float minThreatClearance = fminf(dFromPrimary, dFromAllDanger);
-                            float dToSafe = hypotf((float)(ex - townSafe.x), (float)(ey - townSafe.y));
-                            bool losOk = SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false);
-                            float sc = minThreatClearance * 4.0f - dToSafe * 0.12f +
-                                       (losOk ? 10.0f : 0.0f) - (isHardWall ? 8.0f : 0.0f) - fabsf(kAnglesDeg[ai]) * 0.03f;
-                            if (minThreatClearance < 5.5f) {
-                                sc -= (5.5f - minThreatClearance) * 24.0f;
-                            }
-                            if (sc > bestEscapeScore) {
-                                bestEscapeScore = sc;
-                                bestEscape = cand;
-                            }
-                            break;
-                        }
-                    }
-
-                    s_evadeCommitTarget = bestEscape;
-                    s_evadeCommitUntil = now + (hasOverLvlDanger ? 2.0 : 1.45);
-                    s_evadeLastMonLvl = threatMonLvl;
-                    s_evadeLastMaxSafe = maxHuntableOverLvl;
-
-                    static NSTimeInterval s_lastEvadeLog = 0;
-                    if (now - s_lastEvadeLog >= 2.0) {
-                        s_lastEvadeLog = now;
-                        if (hasOverLvlDanger) {
-                            ROL_Log(@"[ROLAuto Evade] 🏃 Nhân vật Lv%ld (giáp=%d/5, HP=%.0f%%) tránh Boss quá tầm type=%d (Lv%d > Lv%d, dist=%.1f) -> (%d, %d)!",
-                                    (long)cfg.heroLevel, heroArmorPcs, heroHpPctStart, threatMonType, threatMonLvl, maxHuntableOverLvl, threatDist, bestEscape.x, bestEscape.y);
-                        } else {
-                            ROL_Log(@"[ROLAuto HitRun] ❤️ Máu nguy kịch (HP=%.0f%%) -> Lùi nhanh hồi máu sang (%d, %d) rồi đánh tiếp!",
-                                    heroHpPctStart, bestEscape.x, bestEscape.y);
-                        }
-                    }
-                }
-
-                g_statusText = (s_evadeLastMonLvl > 0)
-                    ? [NSString stringWithFormat:@"🏃 Tránh Boss quá cấp (Lv%d) -> (%d,%d)...", s_evadeLastMonLvl, s_evadeCommitTarget.x, s_evadeCommitTarget.y]
-                    : [NSString stringWithFormat:@"🏃 Giữ mạng hồi máu (%.0f%%) -> (%d,%d)...", heroHpPctStart, s_evadeCommitTarget.x, s_evadeCommitTarget.y];
-                stepTowardsTarget(self, cfg.currentCoord, s_evadeCommitTarget);
-                return true;
-            }
-        } else {
-            s_evadeCommitUntil = 0;
-            s_evadeCommitTarget = (TileCoord){ 0, 0 };
-        }
-    }
-
-    // ==============================================================================
-    // GIAI ĐOẠN 1: ƯU TIÊN NHẶT ĐỒ LÀ TRÊN HẾT (TRƯỚC CẢ KITE / ĐÁNH QUÁI!)
-    // Chỉ hoãn nhặt đồ khi nhân vật thực sự nguy kịch tính mạng (< 25% HP đang bị đánh).
-    // ==============================================================================
-    static NSTimeInterval s_kiteCommitUntil = 0;
-    static TileCoord s_kiteCommitTarget = { 0, 0 };
-    bool isCriticalDanger = (heroHpPctStart < 25.0f && (heroUnderAtk || atkNear > 0));
-    float maxAnchorDrift = (cfg.combatMode == 0 && cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0)
-        ? MAX((float)cfg.farmRadius + 16.0f, 26.0f) : 999.0f;
-    if (rolExecutePriorityDropWalk(self, cfg, now, &bestItem, &bestMoney, cfg.targetSpot, maxAnchorDrift, isCriticalDanger)) {
-        s_kiteCommitUntil = 0;
-        s_kiteCommitTarget = (TileCoord){ 0, 0 };
-        if (*ioWasInCombat || curAutoTgt >= 0) {
-            *ioWasInCombat = false;
-            setAutoAttackTarget(self, -1, false);
-            curAutoTgt = -1;
-            *ioTrackedKey = -1;
-            *ioTrackedSince = 0;
-        }
-        return true;
-    }
-
-    // ==============================================================================
-    // GIAI ĐOẠN 2: CHIẾN THUẬT HIT-AND-RUN THÔNG MINH HẠ QUÁI VƯỢT CẤP KHÔNG CHẾT (CẢ ĐÁNH XA & CẬN CHIẾN!)
-    //  - Đánh xa / Phép (Elf, DW): Khi gặp quái cấp cao hơn nhân vật, chủ động giữ khoảng cách an toàn 4.8-6.2 ô ngay từ 100% HP:
-    //    bắn 1-2 nhịp rồi lùi chéo 3.5-5.0 ô trước khi quái chạm tầm cận chiến (<= 3.6..4.3 ô), quay lại bắn tiếp liên hoàn đến chết!
-    //  - Cận chiến (DK): Khi gặp quái cấp cao hơn nhân vật, chém 1-2 chiêu rồi lách chéo ra ngoài 3-4 ô (né nhịp vung đòn & tách bầy quái),
-    //    sau đó lao vào chém nhịp kế tiếp để hạ quái vượt cấp mà không đứng tank mất máu chết!
-    // ==============================================================================
-    bool allowSmartHitAndRun = ((cfg.combatMode != 0 || fightingHigherLvlMon) &&
-                                !isInsideTownSafezone(curM, cfg.currentCoord));
-    if (allowSmartHitAndRun && (isRangedOrMagicHero || fightingHigherLvlMon)) {
-        static NSTimeInterval s_lastKiteStepTime = 0;
-        static double s_nextKiteCooldown = 1.2;
-        static int s_hnrRequiredBurst = 2;
-        static int s_hnrMeleeBurstReq = 1;
-        static int s_strafeRequiredBurst = 7;
-        static NSTimeInterval s_lastStrafeTime = 0;
-        static double s_nextStrafeCooldown = 7.0;
-
-        if (cfg.currentCoord.x != s_hnrLastShotCoord.x || cfg.currentCoord.y != s_hnrLastShotCoord.y) {
-            s_hnrLastShotCoord = cfg.currentCoord;
-            s_hnrShotsFiredOnSpot = 0;
-        }
-
-        if (s_kiteCommitUntil > now && s_kiteCommitTarget.x > 0) {
-            float dToKite = hypotf((float)(cfg.currentCoord.x - s_kiteCommitTarget.x), (float)(cfg.currentCoord.y - s_kiteCommitTarget.y));
-            if (dToKite > 1.15f) {
-                if (!isRangedOrMagicHero && curAutoTgt >= 0) {
-                    setAutoAttackTarget(self, -1, false);
-                    curAutoTgt = -1;
-                }
-                stepTowardsTarget(self, cfg.currentCoord, s_kiteCommitTarget);
-                return true;
-            }
-            s_kiteCommitUntil = 0;
-        }
-
-        float closestOverLvlDist = (dangerMonFresh && s_lastScanDangerMon.monLevel > maxSafeCombatLvl)
-            ? fminf(monDist, s_lastScanDangerMon.dist) : monDist;
-
-        bool needCrowdKite = isRangedOrMagicHero &&
-                             ((s_lastScanMeleeCrowdCount >= 3 && heroHpPctStart < 75.0f) ||
-                              (s_lastScanMeleeCrowdCount >= 2 && heroHpPctStart < 55.0f && cfg.heroLevel > 0 && cfg.heroLevel < 60));
-
-        bool woundedRangedCaution = (isRangedOrMagicHero && heroHpPctStart > 0.0f && heroHpPctStart < 60.0f && nearestKey >= 0);
-        bool needOverLvlRangedKite = (isRangedOrMagicHero && (fightingHigherLvlMon || woundedRangedCaution) &&
-                                      ((closestOverLvlDist <= 3.85f) ||
-                                       (closestOverLvlDist <= 4.85f && s_hnrShotsFiredOnSpot >= 1) ||
-                                       (closestOverLvlDist <= 5.40f && s_hnrShotsFiredOnSpot >= (1 + (int)(potPersona.seed & 1u)))));
-
-        bool needOverLvlMeleeKite = (!isRangedOrMagicHero && fightingHigherLvlMon &&
-                                     ((monDist <= 2.6f && s_hnrShotsFiredOnSpot >= s_hnrMeleeBurstReq) ||
-                                      (s_overLvlMeleeCloseCount >= 2 && (s_hnrShotsFiredOnSpot >= 1 || heroHpPctStart < 78.0f)) ||
-                                      (heroHpPctStart < 58.0f && (heroUnderAtk || atkNear > 0))));
-
-        bool needNormalRangedHitRun = (isRangedOrMagicHero && !fightingHigherLvlMon && !woundedRangedCaution && !needCrowdKite &&
-                                       nearestKey >= 0 && monDist <= 2.6f &&
-                                       s_hnrShotsFiredOnSpot >= s_hnrRequiredBurst &&
-                                       (heroHpPctStart < 72.0f || (cfg.heroLevel < 35 && heroHpPctStart < 85.0f)));
-
-        bool needOrganicStrafe = (isRangedOrMagicHero && cfg.combatMode != 0 &&
-                                  !needCrowdKite && !needOverLvlRangedKite && !needNormalRangedHitRun &&
-                                  nearestKey >= 0 && monDist >= 3.5f && monDist <= 5.6f &&
-                                  s_hnrShotsFiredOnSpot >= s_strafeRequiredBurst &&
-                                  (now - s_lastStrafeTime >= s_nextStrafeCooldown));
-
-        bool urgentCloseOverLvl = (needOverLvlRangedKite && closestOverLvlDist <= 3.85f);
-        double effKiteCd = urgentCloseOverLvl ? 0.35 : s_nextKiteCooldown;
-
-        if ((needCrowdKite || needOverLvlRangedKite || needOverLvlMeleeKite || needNormalRangedHitRun) &&
-            (now - s_lastKiteStepTime >= effKiteCd)) {
-            TileCoord refThreat = (needCrowdKite && s_lastScanCrowdCentroid.x > 0) ? s_lastScanCrowdCentroid :
-                                  ((fightingHigherLvlMon && dangerMonFresh && s_lastScanDangerMon.dist < monDist) ? s_lastScanDangerMon.coord : nearestMonCoord);
-            if (refThreat.x > 0 && refThreat.y > 0) {
-                float awayX = (float)(cfg.currentCoord.x - refThreat.x);
-                float awayY = (float)(cfg.currentCoord.y - refThreat.y);
-                float aLen = hypotf(awayX, awayY);
-                if (aLen < 0.01f) { awayX = -1.0f; awayY = 0.0f; }
-                else { awayX /= aLen; awayY /= aLen; }
-
-                float sidePref = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
-                const float kKiteAngles[9] = {
-                    0.0f, 26.0f * sidePref, -26.0f * sidePref, 52.0f * sidePref, -52.0f * sidePref,
-                    78.0f * sidePref, -78.0f * sidePref, 105.0f * sidePref, -105.0f * sidePref
-                };
-                TileCoord bestKite = { 0, 0 };
-                float bestKiteScore = -99999.0f;
-                int maxStepDist = (needOverLvlRangedKite || needCrowdKite) ? (4 + (int)arc4random_uniform(2)) : (3 + (int)arc4random_uniform(2));
-                int minStepDist = needOverLvlRangedKite ? 3 : 2;
-                float idealMinD = usingBow ? 4.4f : (isWizardHero ? 4.1f : 3.2f);
-                float idealMaxD = usingBow ? 5.55f : (isWizardHero ? 5.3f : 4.6f);
-
-                for (int ai = 0; ai < 9; ai++) {
-                    float rad = kKiteAngles[ai] * (3.14159265f / 180.0f);
-                    float cs = cosf(rad), sn = sinf(rad);
-                    float dx = awayX * cs - awayY * sn;
-                    float dy = awayX * sn + awayY * cs;
-                    for (int distTry = maxStepDist; distTry >= minStepDist; distTry--) {
-                        int kx = cfg.currentCoord.x + (int)roundf(dx * (float)distTry);
-                        int ky = cfg.currentCoord.y + (int)roundf(dy * (float)distTry);
-                        if (kx <= 5 || kx >= 250 || ky <= 5 || ky >= 250) continue;
-                        if (!SafeAStar::isRawWalkable(self, kx, ky)) continue;
-                        TileCoord cand = { kx, ky };
-                        if (!SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false)) continue;
-                        float dThreat = hypotf((float)(kx - refThreat.x), (float)(ky - refThreat.y));
-                        float dTarget = (nearestMonCoord.x > 0)
-                            ? hypotf((float)(kx - nearestMonCoord.x), (float)(ky - nearestMonCoord.y)) : dThreat;
-                        bool losToMon = (nearestMonCoord.x > 0 && isRangedOrMagicHero)
-                            ? SafeAStar::hasLineOfSight(self, cand, nearestMonCoord, false) : true;
-                        float idealRangeBonus = (dTarget >= idealMinD && dTarget <= idealMaxD && losToMon) ? 16.0f : (losToMon ? 4.0f : -6.0f);
-                        float sc = dThreat * 2.5f + idealRangeBonus - fabsf(kKiteAngles[ai]) * 0.03f;
-                        if (dTarget > idealMaxD + 0.8f && isRangedOrMagicHero && !needCrowdKite) {
-                            sc -= (dTarget - idealMaxD) * 4.5f; // Không lùi quá tầm bắn để vừa dừng chân là xả đạn ngay!
-                        }
-                        float dAllDanger = rolMinDistToLiveDangerMonsters(cand, now, NULL);
-                        float minSafeClear = isRangedOrMagicHero ? 4.1f : 3.0f;
-                        if (dAllDanger < minSafeClear) {
-                            sc -= (minSafeClear - dAllDanger) * 20.0f;
-                        }
-                        if (cfg.combatMode == 0 && cfg.targetSpot.x > 0) {
-                            float dAnchor = hypotf((float)(kx - cfg.targetSpot.x), (float)(ky - cfg.targetSpot.y));
-                            if (dAnchor > 10.0f) sc -= (dAnchor - 10.0f) * 3.0f;
-                        }
-                        if (sc > bestKiteScore) {
-                            bestKiteScore = sc;
-                            bestKite = cand;
-                        }
-                        break;
-                    }
-                }
-                if (bestKite.x > 0 && bestKite.y > 0) {
-                    s_lastKiteStepTime = now;
-                    if (needOverLvlRangedKite) {
-                        s_nextKiteCooldown = rolHumanRand(0.46, 0.78);
-                        s_kiteCommitUntil = now + rolHumanRand(0.44, 0.65);
-                        s_hnrRequiredBurst = 1 + (int)arc4random_uniform(2); // Bắn 1-2 nhịp -> lùi chéo giữ tầm -> bắn tiếp!
-                    } else if (needOverLvlMeleeKite) {
-                        s_nextKiteCooldown = rolHumanRand(0.95, 1.55);
-                        s_kiteCommitUntil = now + rolHumanRand(0.48, 0.72);
-                        s_hnrMeleeBurstReq = (heroHpPctStart < 70.0f || s_overLvlMeleeCloseCount >= 2) ? 1 : (1 + (int)arc4random_uniform(2));
-                        if (curAutoTgt >= 0) {
-                            setAutoAttackTarget(self, -1, false);
-                            curAutoTgt = -1;
-                        }
-                        stopHelperOnlyIfActive(self);
-                    } else {
-                        s_nextKiteCooldown = needCrowdKite ? rolHumanRand(1.8, 2.9) : rolHumanRand(2.2, 3.8);
-                        s_kiteCommitUntil = now + rolHumanRand(0.52, 0.75);
-                        s_hnrRequiredBurst = 3 + (int)arc4random_uniform(3);
-                    }
-                    s_kiteCommitTarget = bestKite;
-                    s_hnrShotsFiredOnSpot = 0;
-                    s_statsKiteCount++;
-                    int dispOverLvl = MAX(s_lastSelectedTargetMonLevel, s_lastScanDangerMon.monLevel);
-                    if (needOverLvlRangedKite || needOverLvlMeleeKite) {
-                        g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d (%.1f ô) -> (%d,%d)",
-                                        dispOverLvl, monDist, bestKite.x, bestKite.y];
-                        ROL_Log(@"[ROLAuto HitRun] ⚡ Hit & Run hạ quái vượt cấp Lv%d (Hero Lv%ld, dist=%.1f ô, HP=%.0f%%) -> Lách sang (%d, %d)!",
-                                dispOverLvl, (long)cfg.heroLevel, monDist, heroHpPctStart, bestKite.x, bestKite.y);
-                    } else if (needCrowdKite) {
-                        g_statusText = [NSString stringWithFormat:@"🏃 Kite né %d quái vây (HP %.0f%%) -> (%d,%d)",
-                                        s_lastScanMeleeCrowdCount, heroHpPctStart, bestKite.x, bestKite.y];
-                        ROL_Log(@"[ROLAuto Kite] 🏹 Bị %d quái vây sát (HP=%.0f%%) -> Lùi chiến thuật sang (%d, %d) giữ tầm bắn!",
-                                s_lastScanMeleeCrowdCount, heroHpPctStart, bestKite.x, bestKite.y);
-                    } else {
-                        g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run giữ tầm (quái %.1f ô) -> (%d,%d)",
-                                        monDist, bestKite.x, bestKite.y];
-                    }
-                    stepTowardsTarget(self, cfg.currentCoord, bestKite);
-                    return true;
-                }
-            }
-        } else if (needOrganicStrafe && nearestMonCoord.x > 0) {
-            // Bước lách ngang nhẹ 1-2 ô sau khi bắn nhiều phát ở cùng 1 ô (chống dáng đứng tượng robot!)
-            float toMonX = (float)(nearestMonCoord.x - cfg.currentCoord.x);
-            float toMonY = (float)(nearestMonCoord.y - cfg.currentCoord.y);
-            float mLen = hypotf(toMonX, toMonY);
-            if (mLen > 0.5f) {
-                toMonX /= mLen; toMonY /= mLen;
-                float dirS = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
-                // Vector vuông góc (±90 độ) hơi lùi nhẹ
-                float sx = (-toMonY * dirS) - (toMonX * 0.25f);
-                float sy = (toMonX * dirS) - (toMonY * 0.25f);
-                int stepD = 1 + (int)arc4random_uniform(2); // 1 hoặc 2 ô
-                int kx = cfg.currentCoord.x + (int)roundf(sx * (float)stepD);
-                int ky = cfg.currentCoord.y + (int)roundf(sy * (float)stepD);
-                if (kx > 5 && kx < 250 && ky > 5 && ky < 250 && SafeAStar::isRawWalkable(self, kx, ky)) {
-                    float newMonD = hypotf((float)(kx - nearestMonCoord.x), (float)(ky - nearestMonCoord.y));
-                    if (newMonD <= 5.5f && SafeAStar::hasLineOfSight(self, cfg.currentCoord, (TileCoord){kx, ky}, false)) {
-                        s_lastStrafeTime = now;
-                        s_nextStrafeCooldown = rolHumanRand(14.0, 24.0);
-                        s_strafeRequiredBurst = 14 + (int)arc4random_uniform(8); // 14..21 phát
-                        s_hnrShotsFiredOnSpot = 0;
-                        s_kiteCommitTarget = (TileCoord){ kx, ky };
-                        s_kiteCommitUntil = now + rolHumanRand(0.35, 0.52);
-                        stepTowardsTarget(self, cfg.currentCoord, s_kiteCommitTarget);
-                        return true;
-                    }
-                }
-            }
-            s_lastStrafeTime = now;
-            s_nextStrafeCooldown = rolHumanRand(5.0, 9.0);
-            s_hnrShotsFiredOnSpot = 0;
-        }
-    }
-
-    // NẾU BỊ TẤN CÔNG MẤT MÁU MÀ CHƯA CÓ TARGET: QUÉT MỞ RỘNG BÁN KÍNH 18.0 Ô ĐỂ PHẢN CÔNG ĐÚNG QUÁI
-    // Tuyệt đối không dùng monNear > 0 kích hoạt EngageNearestMonster mù vì monNear đếm nhầm cả quái triệu hồi của Elf
-    // VÀ không phản công mù nếu vừa phát hiện quái vượt cấp (tránh tự động quay lại đánh quái mạnh)!
-    bool shouldExpandScan = (heroUnderAtk || atkNear > 0);
-    if (nearestKey < 0 && shouldExpandScan) {
-        scanMonstersNearHero(self, cfg.currentCoord, 18.0f, &nearestKey, &nearestMonCoord);
-        if (nearestKey >= 0) {
-            monDist = hypotf((float)(nearestMonCoord.x - cfg.currentCoord.x), (float)(nearestMonCoord.y - cfg.currentCoord.y));
-            hasDirectLos = (monDist <= 1.5f || heroUnderAtk) ? true : SafeAStar::hasLineOfSight(self, cfg.currentCoord, nearestMonCoord, false);
-        } else if (heroUnderAtk && s_lastScanDangerMon.key < 0) {
-            // Chỉ kích hoạt tự vệ native khi thực sự đang bị mất máu từ quái hợp cấp (KHÔNG phải quái vượt cấp đang né)
-            if (GameBootstrap_EngageNearestMonster) {
-                @try { GameBootstrap_EngageNearestMonster(self); } @catch (id ex) {}
-            }
-            if (GameBootstrap_TickPkAuto) {
-                @try { GameBootstrap_TickPkAuto(self); } @catch (id ex) {}
-            }
-            if (GameBootstrap_UpdatePendingAttack) {
-                @try { GameBootstrap_UpdatePendingAttack(self); } @catch (id ex) {}
-            }
-        }
-    }
-
-    bool inNativeCombat = (isAttacking || atkNear > 0 || monNear > 0 || heroUnderAtk || (scanMonCount > 0 && nearestKey >= 0));
-
-    static int s_approachingMonsterKey = -1;
-
-    // NẾU KHÔNG CÓ MỤC TIÊU QUÁI CỤ THỂ ĐỂ TARGET/BẮN: THOÁT COMBAT ĐỂ TIẾP TỤC TUẦN TRA (TUYỆT ĐỐI KHÔNG ĐỨNG IM CHỜ CHẾT!)
-    if (!inNativeCombat || nearestKey < 0) {
-        if (cfg.combatMode != 0) {
-            stopHelperOnlyIfActive(self);
-        }
-        if (*ioWasInCombat || curAutoTgt >= 0) {
-            *ioWasInCombat = false;
-            setAutoAttackTarget(self, -1, false);
-            curAutoTgt = -1;
-            *ioTrackedKey = -1;
-            *ioTrackedSince = 0;
-            s_approachingMonsterKey = -1;
-        }
-        return false; // Đã nhặt sạch đồ và không có quái -> Trả về false để di chuyển tuần tra tiếp tức thì!
-    }
-
-    bool firstEnter = !(*ioWasInCombat);
-    *ioWasInCombat = true;
-
-    // FIX v156: Bật cờ auto-attack của engine game ngay khi vào combat lần đầu
-    // Đây là flag tương đương tap nút "Auto" trong game — bắt buộc phải = 1 để engine chấp nhận attack commands!
-    if (firstEnter && g_offset_pkAuto > 0) {
-        *(uint8_t *)((uintptr_t)self + g_offset_pkAuto) = 1;
-    }
-
-    // Xác định xem quái vật có THỰC SỰ đang chiến đấu với Hero hay không:
-    // - Đang bị mất máu (heroUnderAtk) hoặc có quái cắn sát bên (atkNear > 0)
-    // - Quái trong tầm bắn hiệu lực (monDist <= approachStopDist) và có tầm nhìn thẳng (hasDirectLos)
-    // Xác định xem quái vật có THỰC SỰ đang chiến đấu với Hero hay không:
-    // - Đang bị mất máu (heroUnderAtk) hoặc có quái cắn sát bên (atkNear > 0)
-    // - Quái trong tầm bắn hiệu lực (monDist <= approachStopDist) và có tầm nhìn thẳng (hasDirectLos)
-    // - Ở Chế độ 0 (Cắm bãi tại chỗ):
-    //   + Nếu ĐANG Ở TÂM BÃI (<= 1.8 ô): Quái trong tầm bắn hoặc quái trong bán kính bãi (farmRadius) -> Trong combat!
-    //   + Nếu ĐANG LỆCH BÃI (> 1.8 ô): CHỈ tính là quái chiến đấu khi Hero THỰC SỰ bị đánh (heroUnderAtk || atkNear > 0)!
-    //     Nếu không bị đánh, tuyệt đối không tính là combat, không cập nhật *ioLastMonSeen, và thoát combat ngay để nhường quyền cho outer loop lùi về bãi!
-    bool isMonsterInCombat = false;
-    TileCoord validAnchorCombat = (self && cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) ? SafeAStar::snapToWalkable(self, cfg.targetSpot) : cfg.targetSpot;
-    float distHeroToAnchor = (cfg.combatMode == 0 && validAnchorCombat.x > 0 && validAnchorCombat.y > 0)
-        ? hypotf((float)(cfg.currentCoord.x - validAnchorCombat.x), (float)(cfg.currentCoord.y - validAnchorCombat.y)) : 0.0f;
-
-    if (heroUnderAtk || atkNear > 0) {
-        isMonsterInCombat = true;
-    } else if (cfg.combatMode == 0 && cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) {
-        if (distHeroToAnchor <= 1.8f) {
-            float monDistToAnchor = (nearestMonCoord.x > 0) ? hypotf((float)(nearestMonCoord.x - cfg.targetSpot.x), (float)(nearestMonCoord.y - cfg.targetSpot.y)) : 999.0f;
-            if ((monDist <= approachStopDist && hasDirectLos) || monDistToAnchor <= (float)cfg.farmRadius) {
-                isMonsterInCombat = true;
-            }
-        } else {
-            // ĐANG LỆCH BÃI (> 1.8 ô) và KHÔNG BỊ ĐÁNH:
-            // Thoát ngay để nhường quyền cho outer loop bước chân lùi về bãi sau 3s!
-            if (curAutoTgt >= 0) {
-                setAutoAttackTarget(self, -1, false);
-                curAutoTgt = -1;
-            }
-            return false;
-        }
-    } else if (nearestKey >= 0) {
-        if (monDist <= approachStopDist && hasDirectLos) {
-            isMonsterInCombat = true;
-        } else if (cfg.combatMode != 0) {
-            isMonsterInCombat = true;
-        }
-    }
-
-    if (isMonsterInCombat) {
-        *ioLastMonSeen = now;
-        s_globalLastMonsterSeenTime = now;
-    }
-
-    bool needsApproach = false;
-    static int s_perTargetBiasKey = -1;
-    static TileCoord s_prevTargetMonCoord = { 0, 0 };
-    static float s_perTargetRangeBias = 0.0f;
-    static NSTimeInterval s_targetSwitchReactUntil = 0;
-
-    static NSTimeInterval s_lastKsCheckTime = 0;
-    static bool s_ksCompetitorNearby = false;
-    if (now - s_lastKsCheckTime >= 1.5) {
-        s_lastKsCheckTime = now;
-        s_ksCompetitorNearby = (countCompetingPlayersInArea(self, 12, false, NULL, NULL) > 0);
-    }
-
-    if (nearestKey >= 0) {
-        if (nearestKey != s_perTargetBiasKey) {
-            float dFromPrevMon = (s_prevTargetMonCoord.x > 0 && nearestMonCoord.x > 0)
-                ? hypotf((float)(nearestMonCoord.x - s_prevTargetMonCoord.x), (float)(nearestMonCoord.y - s_prevTargetMonCoord.y))
-                : 99.0f;
-            s_perTargetBiasKey = nearestKey;
-            s_prevTargetMonCoord = nearestMonCoord;
-            s_perTargetRangeBias = usingBow ? (((int)arc4random_uniform(3)) * 0.08f) : (((int)arc4random_uniform(5)) * 0.1f);
-            if (!firstEnter && *ioTrackedKey >= 0 && monDist > 2.2f && !heroUnderAtk && atkNear == 0) {
-                if (usingBow && monDist <= 5.75f && hasDirectLos) {
-                    // ELF đổi sang quái nằm sẵn trong tầm cung: phản xạ xoay bắn siêu nhạy (15-45ms khi có người KS, 25-75ms bình thường)!
-                    s_targetSwitchReactUntil = now + (s_ksCompetitorNearby
-                        ? rolHumanAsymRand(0.015, 0.045, potPersona.seed)
-                        : rolHumanAsymRand(0.025, 0.075, potPersona.seed));
-                } else if (dFromPrevMon <= 3.8f || s_ksCompetitorNearby) {
-                    // Cùng cụm quái trước mặt hoặc đang đua KS: xả nối tiếp siêu mượt (25-80ms)!
-                    s_targetSwitchReactUntil = now + rolHumanAsymRand(0.025, 0.080, potPersona.seed);
-                } else {
-                    // Đảo sang cụm quái hướng khác: độ trễ lia mắt-tay tự nhiên (70-185ms)
-                    double reactSec = (double)potPersona.targetReactBaseSec * rolHumanAsymRand(0.38, 0.78, potPersona.seed);
-                    if (reactSec < 0.07) reactSec = 0.07;
-                    if (reactSec > 0.19) reactSec = 0.19;
-                    s_targetSwitchReactUntil = now + reactSec;
-                }
-            } else if (!firstEnter && *ioTrackedKey >= 0) {
-                s_targetSwitchReactUntil = now + rolHumanAsymRand(0.02, 0.06, potPersona.seed);
-            } else {
-                s_targetSwitchReactUntil = 0;
-            }
-            if (nearestMonCoord.x > 0 && cfg.currentCoord.x > 0) {
-                emitCorrelatedHumanInput(4, (float)(nearestMonCoord.x - cfg.currentCoord.x), (float)(nearestMonCoord.y - cfg.currentCoord.y));
-            }
-        } else if (nearestMonCoord.x > 0) {
-            s_prevTargetMonCoord = nearestMonCoord;
-        }
-        float targetDesiredDist = MAX(1.1f, approachStopDist + s_perTargetRangeBias);
-        float maxEngageDist = effAtkRange + s_perTargetRangeBias;
-        if (usingBow && maxEngageDist > 5.75f) maxEngageDist = 5.75f;
-        if (!usingBow && !isWizardHero && maxEngageDist > 2.15f) maxEngageDist = 2.15f;
-        float maxHoldRange = usingBow ? 5.85f : (isWizardHero ? (maxEngageDist + 0.8f) : MIN(maxEngageDist + 0.30f, 2.35f));
-        // Chỉ phòng thủ tại chỗ khi quái THỰC SỰ nằm trong tầm đánh trực tiếp (cung tuyệt đối <= 5.85 ô để không bao giờ bắn hụt ở 7.8 ô!)
-        bool emergencyDefense = hasDirectLos && ((monDist <= 2.2f) || ((heroUnderAtk || atkNear > 0) && monDist <= maxHoldRange));
-        bool isAlreadyApproaching = (s_approachingMonsterKey == nearestKey);
-        bool isAlreadyEngagedTarget = (curAutoTgt == nearestKey && !isAlreadyApproaching && monDist <= maxHoldRange);
-
-        bool inDirectAttackRange = false;
-        if (emergencyDefense) {
-            inDirectAttackRange = true;
-        } else if (hasDirectLos) {
-            if (isAlreadyApproaching) {
-                inDirectAttackRange = (monDist <= MIN(maxHoldRange, targetDesiredDist + 0.35f));
-            } else if (isAlreadyEngagedTarget) {
-                inDirectAttackRange = (monDist <= maxHoldRange);
-            } else {
-                inDirectAttackRange = (monDist <= maxEngageDist);
-            }
-        }
-
-        if (inDirectAttackRange) {
-            needsApproach = false;
-            s_approachingMonsterKey = -1;
-        } else if (cfg.combatMode == 0 && cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) {
-            if (distHeroToAnchor > 1.8f) {
-                if (!heroUnderAtk && monDist > approachStopDist) {
-                    return false;
-                } else {
-                    needsApproach = false;
-                    s_approachingMonsterKey = -1;
-                }
-            } else {
-                float monDistToAnchor = (nearestMonCoord.x > 0) ? hypotf((float)(nearestMonCoord.x - cfg.targetSpot.x), (float)(nearestMonCoord.y - cfg.targetSpot.y)) : 999.0f;
-                if (monDistToAnchor <= (float)cfg.farmRadius || heroUnderAtk) {
-                    needsApproach = true;
-                    s_approachingMonsterKey = nearestKey;
-                } else {
-                    needsApproach = false;
-                    s_approachingMonsterKey = -1;
-                }
-            }
-        } else {
-            needsApproach = true;
-            s_approachingMonsterKey = nearestKey;
-        }
-    } else {
-        s_approachingMonsterKey = -1;
-        s_perTargetBiasKey = -1;
-    }
-
-    static NSTimeInterval s_lastTraceLog = 0;
-    if (now - s_lastTraceLog >= 3.0) {
-        s_lastTraceLog = now;
-        ROL_Log(@"[ROLAuto CombatTrace] key=%d mon=(%d,%d) dist=%.1f los=%d underAtk=%d atkNear=%d needsApp=%d drops=(%d,%d) curAuto=%d",
-                nearestKey, nearestMonCoord.x, nearestMonCoord.y, monDist, hasDirectLos?1:0, heroUnderAtk?1:0, atkNear, needsApproach?1:0, bestItem.key, bestMoney.key, curAutoTgt);
-    }
-
-    // THEO DÕI CHỐNG KẸT QUÁI VẬT THÔNG MINH (DỰA TRÊN TIẾN TRIỂN TIẾP CẬN THỰC TẾ):
-    static float s_lastTrackedMonDist = 9999.0f;
-    static NSTimeInterval s_lastTrackedMonProgressTime = 0;
-    if (nearestKey >= 0) {
-        if (nearestKey != *ioTrackedKey) {
-            *ioTrackedKey = nearestKey;
-            *ioTrackedSince = now;
-            s_lastTrackedMonDist = monDist;
-            s_lastTrackedMonProgressTime = now;
-        } else {
-            if (!needsApproach) {
-                // ĐANG TRONG TẦM BẮN (ĐANG BẮN / TẤN CÔNG): Reset progress timer liên tục!
-                // TUYỆT ĐỐI KHÔNG đánh giá kẹt địa hình khi đang đứng yên xả đạn/skill!
-                s_lastTrackedMonProgressTime = now;
-                s_lastTrackedMonDist = monDist;
-            } else {
-                // ĐANG CẦN TIẾP CẬN: Chỉ tính kẹt nếu đang chạy lại gần mà không giảm khoảng cách
-                if (monDist < s_lastTrackedMonDist - 0.4f) {
-                    s_lastTrackedMonDist = monDist;
-                    s_lastTrackedMonProgressTime = now;
-                }
-                bool stuckWithoutProgress = (s_lastTrackedMonProgressTime > 0 && (now - s_lastTrackedMonProgressTime > 3.0));
-                bool totalPursuitExceeded = (*ioTrackedSince > 0 && (now - *ioTrackedSince > 6.5));
-                
-                // NẾU KẸT KHÔNG TIẾN THÊM ĐƯỢC:
-                if (stuckWithoutProgress || totalPursuitExceeded) {
-                    if (usingBow && monDist <= 5.85f && hasDirectLos) {
-                        // Cung/Nỏ bị kẹt sông/vật cản nhưng quái ĐÃ nằm trong tầm bắn <= 5.85 ô: CHUYỂN NGAY SANG BẮN TẠI CHỖ!
-                        needsApproach = false;
-                        s_approachingMonsterKey = -1;
-                        s_lastTrackedMonProgressTime = now;
-                    } else {
-                        // Quái quá xa hoặc không bắn được: Blacklist 8s để nhân vật tiếp tục bước tuần tra sang trạm tiếp theo, TUYỆT ĐỐI KHÔNG ĐỨNG IM!
-                        blacklistMonsterKey(nearestKey, now + 8.0);
-                        ROL_Log(@"[ROLAuto Combat] ⚠️ Quái %d kẹt địa hình không tiếp cận được (dist=%.1f, noProg=%.1fs) -> Bỏ qua 8s để tuần tra tiếp!",
-                                nearestKey, monDist, (now - s_lastTrackedMonProgressTime));
-                        setAutoAttackTarget(self, -1, false);
-                        curAutoTgt = -1;
-                        *ioTrackedKey = -1;
-                        *ioTrackedSince = 0;
-                        s_approachingMonsterKey = -1;
-                        s_lastTrackedMonProgressTime = 0;
-                        s_lastTrackedMonDist = 9999.0f;
-                        return false;
-                    }
-                }
-            }
-        }
-    } else {
-        *ioTrackedKey = -1;
-        *ioTrackedSince = 0;
-        s_approachingMonsterKey = -1;
-        s_lastTrackedMonProgressTime = 0;
-        s_lastTrackedMonDist = 9999.0f;
-    }
-
-    // BƯỚC 1: TIẾP CẬN ÁP SÁT QUÁI VẬT MƯỢT MÀ ĐẾN CỰ LY BẮN GẦN
-    if (needsApproach && nearestMonCoord.x > 0) {
-        float standOffDist = MAX(1.1f, approachStopDist + s_perTargetRangeBias);
-        TileCoord targetWalk = findClearShotStance(self, cfg.currentCoord, nearestMonCoord, standOffDist);
-        float walkDelta = hypotf((float)(targetWalk.x - cfg.currentCoord.x), (float)(targetWalk.y - cfg.currentCoord.y));
-        float maxStandOffAccept = usingBow ? 5.75f : 6.0f;
-        if ((monDist <= MIN(maxStandOffAccept, standOffDist + 0.35f) && hasDirectLos) || (walkDelta <= 0.9f && hasDirectLos && monDist <= maxStandOffAccept)) {
-            needsApproach = false;
-            s_approachingMonsterKey = -1;
-        } else {
-            stepTowardsTarget(self, cfg.currentCoord, targetWalk);
-            g_statusText = [NSString stringWithFormat:@"🏃 Áp sát quái đánh (%d quái, cự ly %.1f -> %.1f ô)...", MAX(scanMonCount, monNear), monDist, standOffDist];
-            static NSTimeInterval s_lastAppDiag = 0;
-            if (now - s_lastAppDiag >= 4.0) {
-                s_lastAppDiag = now;
-                ROL_Log(@"[ROLAuto ApproachDiag] key=%d, mon=(%d,%d) dist=%.1f -> stance=(%d,%d) delta=%.1f, los=%d, underAtk=%d, atkNear=%d",
-                        nearestKey, nearestMonCoord.x, nearestMonCoord.y, monDist, targetWalk.x, targetWalk.y, walkDelta, hasDirectLos?1:0, heroUnderAtk?1:0, atkNear);
-            }
-            
-            // Tách bạch di chuyển và tấn công để không giật animation khi đang chạy lại gần
-            return true;
-        }
-    }
-
-    // BƯỚC 2: QUÁI VẬT ĐÃ VÀO TẦM ĐÁNH GẦN - DỪNG BƯỚC GỌN GÀNG ĐỂ ĐÁNH
-    bool stoppedJustNow = false;
-    if (!needsApproach) {
-        bool isMovingNow = (player && PlayerController_get_IsMoving ? PlayerController_get_IsMoving(player) : false);
-        if (isMovingNow) {
-            stoppedJustNow = true;
-            s_finalTarget = { -1, -1 };
-            resetStepSubTarget();
-            releaseVirtualJoystick(self);
-            if (PlayerController_Halt) {
-                PlayerController_Halt(player);
-            }
-            if (GameBootstrap_HaltWalkOnTile) {
-                GameBootstrap_HaltWalkOnTile(self);
-            }
-            if (GameBootstrap_StopWalkForCast && !s_inNormalAttackMode) {
-                GameBootstrap_StopWalkForCast(self);
-            }
-        } else if (s_currentSubTarget.x > 0 && monDist <= approachStopDist) {
-            // Sub-target còn tồn tại nhưng quái đã vào tầm: reset sub-target nhẹ nhàng không halt
-            stoppedJustNow = true;
-            resetStepSubTarget();
-            s_finalTarget = { -1, -1 };
-        }
-    }
-
-    // Quản lý Helper: Chỉ bật Helper ổn định ở Chế độ 0 (Cắm tại chỗ). Ở chế độ 1/2 giữ tắt để tránh bật/tắt Helper liên tục gây giật!
-    if (cfg.combatMode == 0) {
-        // FIX v155: Bật Helper khi hero ở trong phạm vi farmRadius + 2 ô của anchor (không chỉ 1.8 ô sát tâm).
-        // Trước đây cần hero đứng sát tâm mới bật Helper → không phù hợp khi hero vừa bước chân nhặt đồ xa.
-        // Chỉ tắt Helper khi hero đang chủ động bước ra nhặt đồ (do GIAI ĐOẠN 1 xử lý) hoặc quá xa bãi.
-        float helperEnableRadius = MAX((float)cfg.farmRadius + 2.0f, 10.0f);
-        if (distHeroToAnchor <= helperEnableRadius && cfg.enableMuHelper) {
-            ensureHelperRunning(self);
-        } else {
-            stopHelperOnlyIfActive(self);
-        }
-    } else {
-        stopHelperOnlyIfActive(self);
-    }
-
-    // BƯỚC 3: TÍNH GÓC QUAY HƯỚNG VỀ QUÁI & CHỈ CẬP NHẬT KHI ĐỔI MỤC TIÊU HOẶC CHỆCH GÓC RÕ RỆT (> 10 ĐỘ)
-    bool targetChanged = (nearestKey >= 0 && curAutoTgt != nearestKey);
-    int atkDir = 0;
-    if (player && PlayerController_TileCenter && PlayerController_get_Position && nearestMonCoord.x > 0) {
-        UnityVector3 hPos = PlayerController_get_Position(player);
-        UnityVector3 mPos = PlayerController_TileCenter(player, nearestMonCoord.x, nearestMonCoord.y);
-        float dx = mPos.x - hPos.x;
-        float dz = mPos.z - hPos.z;
-        if (fabsf(dx) > 0.001f || fabsf(dz) > 0.001f) {
-            float deg = atan2f(dx, dz) * (180.0f / (float)M_PI);
-            if (deg < 0.0f) deg += 360.0f;
-            atkDir = (int)roundf(deg / 45.0f) % 8;
-            float curRot = *(float *)((uintptr_t)player + 0x64);
-            float diffDeg = fabsf(deg - curRot);
-            if (diffDeg > 180.0f) diffDeg = 360.0f - diffDeg;
-            if (targetChanged || stoppedJustNow || (usingBow && diffDeg > 7.0f) || (!isAttacking && diffDeg > 12.0f)) {
-                *(float *)((uintptr_t)player + 0x64) = deg;
-                *(float *)((uintptr_t)player + 0x1b0) = deg;
-                *(float *)((uintptr_t)player + 0x1bc) = deg;
-                *(uint8_t *)((uintptr_t)player + 0x1b8) = 1;
-            }
-        }
-    } else if (player) {
-        float rot = *(float *)((uintptr_t)player + 0x64);
-        atkDir = (int)roundf(rot / 45.0f) % 8;
-    }
-
-    // BƯỚC 4: KHÓA MỤC TIÊU VÀO CƠ CHẾ AUTO ATTACK CỦA ENGINE (CHỈ KHÓA KHI ĐỔI MỤC TIÊU)
-    // FIX v156 (FairyTaleE): Nếu curAutoTgt == -1 và có quái hợp lệ trong tầm → khóa mục tiêu ngay,
-    // không cần chờ targetChanged hay isMonsterInCombat=true!
-    // Trước đây (v155) điều kiện isMonsterInCombat làm bot mới vào bãi không tự bắt đầu tấn công
-    // vì quái chưa tấn công hero nên isMonsterInCombat=false dù quái đứng sát!
-    bool forceFirstTarget = (curAutoTgt < 0 && nearestKey >= 0 && !needsApproach);
-    if ((targetChanged || forceFirstTarget) && nearestKey >= 0) {
-        setAutoAttackTarget(self, nearestKey, true);
-        if (nearestMonCoord.x > 0 && player && PlayerController_TileCenter) {
-            UnityVector3 mPosLock = PlayerController_TileCenter(player, nearestMonCoord.x, nearestMonCoord.y);
-            if (GameBootstrap_ArmMonsterLock) {
-                @try { GameBootstrap_ArmMonsterLock(self, nearestKey, mPosLock); } @catch (id ex) {}
-            }
-        }
-        curAutoTgt = nearestKey;
-        *ioEngagePoll = 0;
-    }
-
-    // BƯỚC 5: HỒI PHỤC MÁU & MANA KHẨN CẤP (DÙNG CHUNG COOLDOWN & NGƯỠNG RIÊNG TỪNG MÁY — TUYỆT ĐỐI KHÔNG SPAM 60 FPS!)
-    float heroHpPct = getHeroHpPercent();
-    float heroMpPct = getHeroMpPercent();
-    @try {
-        if (heroHpPct < s_hpThreshJitter && now - s_lastEmergencyHpPotion >= s_hpCoolJitter) {
-            s_lastEmergencyHpPotion = now;
-            s_hpThreshJitter = fminf(84.0f, fmaxf(64.0f, potPersona.hpPotionBasePct + (float)rolHumanRand(-4.5, 4.5)));
-            s_hpCoolJitter = MAX(0.55, (double)potPersona.potionCoolBaseSec * rolHumanRand(0.78, 1.32));
-            if (GameBootstrap_HelperDrinkHpPotion) GameBootstrap_HelperDrinkHpPotion(self);
-        }
-        if (heroMpPct < s_mpThreshJitter && now - s_lastEmergencyMpPotion >= s_mpCoolJitter) {
-            s_lastEmergencyMpPotion = now;
-            s_mpThreshJitter = fminf(56.0f, fmaxf(30.0f, potPersona.mpPotionBasePct + (float)rolHumanRand(-5.0, 5.0)));
-            s_mpCoolJitter = MAX(0.58, (double)potPersona.potionCoolBaseSec * rolHumanRand(0.82, 1.36));
-            if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-            else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
-        }
-    } @catch (id ex) {}
-
-    // BƯỚC 5.5: CƠ CHẾ UNSTUCK & STRAFE ĐỔI GÓC BẮN THÔNG MINH KHI ĐỨNG TẤN CÔNG
-    // CHỈ áp dụng né đổi góc khi quái ở xa (monDist > 3.0 ô) bị vật cản che khuất tầm bắn!
-    // TUYỆT ĐỐI KHÔNG né tránh hay blacklist khi quái đứng sát người (monDist <= 3.0 ô) - Phải đứng bắn tiêu diệt ngay!
-    static TileCoord s_combatLastHeroCoord = {0, 0};
-    static NSTimeInterval s_combatCoordSince = 0;
-    static NSTimeInterval s_lastCombatStrafeTime = 0;
-    static int s_consecutiveCombatStrafes = 0;
-
-    if (cfg.currentCoord.x != s_combatLastHeroCoord.x || cfg.currentCoord.y != s_combatLastHeroCoord.y) {
-        s_combatLastHeroCoord = cfg.currentCoord;
-        s_combatCoordSince = now;
-        s_consecutiveCombatStrafes = 0;
-    } else if (nearestKey >= 0 && nearestMonCoord.x > 0 && monDist > 3.0f && (!heroUnderAtk || (curM == 4 && cfg.combatMode != 0))) {
-        NSTimeInterval combatStuckWait = usingBow
-            ? (!hasDirectLos ? 2.2 : 4.2)
-            : ((curM == 4 && cfg.combatMode != 0) ? 3.5 : 7.0);
-        int maxStrafeTries = (curM == 4 && cfg.combatMode != 0) ? 2 : 3;
-        bool stuckProlongedCombat = (s_combatCoordSince > 0 && (now - s_combatCoordSince >= combatStuckWait));
-        
-        if (stuckProlongedCombat && (now - s_lastCombatStrafeTime >= 2.2)) {
-            s_lastCombatStrafeTime = now;
-            s_consecutiveCombatStrafes++;
-            ROL_Log(@"[ROLAuto Combat] 🔄 Nghi kẹt góc bắn quái ở xa tại (%d, %d) với quái %d (dist=%.1f ô, lần %d). Bước né 1-2 ô để đổi góc...",
-                    cfg.currentCoord.x, cfg.currentCoord.y, nearestKey, monDist, s_consecutiveCombatStrafes);
-            
-            if (s_consecutiveCombatStrafes >= maxStrafeTries) {
-                // Đã né vẫn kẹt quái xa này -> Blacklist 15s để chuyển mục tiêu khác
-                blacklistMonsterKey(nearestKey, now + 15.0);
-                ROL_Log(@"[ROLAuto Combat] ⚠️ Quái %d kẹt góc quá %d lần né! Blacklist 15s để tìm mục tiêu khác...", nearestKey, maxStrafeTries);
-                setAutoAttackTarget(self, -1, false);
-                curAutoTgt = -1;
-                *ioTrackedKey = -1;
-                *ioTrackedSince = 0;
-                s_consecutiveCombatStrafes = 0;
-                s_combatCoordSince = now;
-                return false;
-            }
-
-            // Tính vector vuông góc với hướng quái để bước sang bên 1-2 ô
-            int dx = nearestMonCoord.x - cfg.currentCoord.x;
-            int dy = nearestMonCoord.y - cfg.currentCoord.y;
-            int perpX = (s_consecutiveCombatStrafes % 2 == 1) ? -dy : dy;
-            int perpY = (s_consecutiveCombatStrafes % 2 == 1) ? dx : -dx;
-            float perpLen = hypotf((float)perpX, (float)perpY);
-            if (perpLen > 0.1f) {
-                int stepDist = (rand() % 2) + 1; // 1 hoặc 2 ô
-                TileCoord strafePos = {
-                    cfg.currentCoord.x + (int)roundf((perpX / perpLen) * stepDist),
-                    cfg.currentCoord.y + (int)roundf((perpY / perpLen) * stepDist)
-                };
-                strafePos = SafeAStar::snapToWalkable(self, strafePos);
-                if (strafePos.x > 0 && (strafePos.x != cfg.currentCoord.x || strafePos.y != cfg.currentCoord.y)) {
-                    stepTowardsTarget(self, cfg.currentCoord, strafePos);
-                }
-            }
-        }
-    }
-
-    // BƯỚC 6: TẤN CÔNG QUÁI VẬT VỚI NHỊP TỰ NHIÊN MÔ PHỎNG NGƯỜI THẬT (JITTER CADENCE)
-    // FIX v160: KHÔNG gọi GameBootstrap_ManaShort(self) (hàm nhận tham số, gọi 0 tham số gây IL2CPP exception âm thầm
-    // làm đứt gãy toàn bộ Bước 6 -> không chọn skill/đánh thường & không bắn quái!). Đọc trực tiếp curHeroMp/curHeroBp.
-    int curHeroMp = getHeroCurrentMp(self);
-    int curHeroBp = getHeroCurrentBp(self);
-    bool manaOrBpShort = (curHeroMp < s_minOwnedSkillManaCost);
-    if (s_minOwnedSkillBpCost > 0 && curHeroBp < s_minOwnedSkillBpCost) {
-        manaOrBpShort = true;
-    }
-    int step6ResumeMp = getSmartMpResumeThreshold(NULL);
-    if (manaOrBpShort) {
-        s_inNormalAttackMode = true;
-    } else if (s_skillScanDone && curHeroMp >= step6ResumeMp) {
-        // Chỉ thoát đánh thường khi scan skill đã hoàn tất VÀ đã hồi đủ cụm Mana (Smart MP Hysteresis)
-        s_inNormalAttackMode = false;
-    }
-    // Nếu scan chưa xong (s_skillScanDone == false): giữ nguyên s_inNormalAttackMode = true
-    // để không nhảy vào nhánh helperIsOn && !s_inNormalAttackMode khi chưa biết có skill không
-
-    bool helperIsOn = isHelperActive(self) && isHelperRunning(self);
-    static NSTimeInterval s_lastTrace6Log = 0;
-    if (now - s_lastTrace6Log >= 3.0) {
-        s_lastTrace6Log = now;
-        ROL_Log(@"[ROLAuto Trace6] helperIsOn=%d normAtk=%d mp=%d bp=%d key=%d dist=%.1f isAtk=%d",
-                helperIsOn?1:0, s_inNormalAttackMode?1:0, curHeroMp, curHeroBp, nearestKey, monDist, isAttacking?1:0);
-    }
-    static NSTimeInterval s_lastAttackFiredTime = 0;
-    // Tạo cadence sau mỗi đòn, thay vì tạo một threshold ngẫu nhiên tại mọi
-    // lần poll. Nhờ vậy animation/packet không bị dồn rồi ngắt quãng.
-    static NSTimeInterval s_nextSkillAtkInterval = 0.28;
-    
-    if (helperIsOn && !s_inNormalAttackMode) {
-        // HELPER GỐC ĐANG CHẠY & ĐỦ MANA:
-        // Chỉ đồng bộ target lock cho Helper tự xả skill mượt mà từ engine game, KHÔNG spam đè chiêu mỗi 200ms gây giật animation!
-        if (targetChanged && nearestKey >= 0) {
-            setAutoAttackTarget(self, nearestKey, true);
-        }
-        if (g_offset_pkAuto > 0) {
-            *(uint8_t *)((uintptr_t)self + g_offset_pkAuto) = 1;
-        }
-        if (GameBootstrap_UpdatePendingAttack) {
-            @try { GameBootstrap_UpdatePendingAttack(self); } @catch (id ex) {}
-        }
-
-        // Chỉ phát động mồi nhẹ khi vừa vào mục tiêu mới hoặc mỗi >= 0.90s nếu Helper tạm ngưng
-        if ((firstEnter || targetChanged) && (now - s_lastAttackFiredTime >= 0.55)) {
-            s_lastAttackFiredTime = now;
-            s_nextSkillAtkInterval = MAX(getNaturalAttackInterval(self), 0.75);
-            fireCombatSkillAttack(self, player, nearestKey, nearestMonCoord, atkDir);
-        }
-    } else {
-        // CHẾ ĐỘ CHIẾN ĐẤU TRỰC TIẾP MƯỢT MÀ: Tôn trọng animation đang đánh & nhịp nghỉ tự nhiên giữa các đòn
-        if (nearestKey >= 0 && curAutoTgt != nearestKey) {
-            setAutoAttackTarget(self, nearestKey, true);
-        }
-
-        float atkInterval = s_nextSkillAtkInterval;
-        bool humanMicroResting = (s_humanMicroPauseUntil > now && !heroUnderAtk && heroHpPct >= 80.0f);
-        bool waitingReaction = ((s_targetSwitchReactUntil > 0 && now < s_targetSwitchReactUntil) || humanMicroResting);
-        // Mở khóa animBusy khớp tốc độ ra đòn AGI thực tế -> Elf AGI cao bắn liên hoàn mượt mà không nghẽn nhịp
-        double animBusyMaxWait = (s_cachedAgi >= 800) ? 0.17 : ((s_cachedAgi >= 450) ? 0.21 : ((s_cachedAgi >= 220) ? 0.27 : ((s_cachedAgi >= 90) ? 0.34 : 0.42)));
-        bool animBusy = (isAttacking && (now - s_lastAttackFiredTime < animBusyMaxWait));
-        bool canFire = (!waitingReaction && !animBusy && (now - s_lastAttackFiredTime >= atkInterval));
-        if (!canFire && !waitingReaction && !animBusy && (firstEnter || targetChanged) && (now - s_lastAttackFiredTime >= 0.18)) {
-            canFire = true;
-        }
-
-        // Chống kẹt đánh mãi 1 mục tiêu không chết -> blacklist 18s đổi mục tiêu (11s tại Lost Tower để giữ nhịp quét nhanh)
-        static int s_combatTargetHoldKey = -1;
-        static NSTimeInterval s_combatTargetHoldSince = 0;
-        NSTimeInterval maxHoldSec = (curM == 4 && cfg.combatMode != 0) ? 11.0 : (usingBow ? 14.0 : 22.0);
-        if (nearestKey >= 0 && nearestKey == s_combatTargetHoldKey) {
-            bool allowHoldBreak = (!heroUnderAtk || (curM == 4 && cfg.combatMode != 0));
-            NSTimeInterval effHoldSec = (heroUnderAtk && monDist <= 2.0f) ? 14.0 : maxHoldSec;
-            if (s_combatTargetHoldSince > 0 && (now - s_combatTargetHoldSince >= effHoldSec) && allowHoldBreak) {
-                blacklistMonsterKey(nearestKey, now + 18.0);
-                ROL_Log(@"[ROLAuto AntiLoop] ⏳ Quái key=%d không bị hạ sau >%.0fs -> Tạm bỏ qua 18s để đổi mục tiêu tránh lặp!", nearestKey, maxHoldSec);
-                setAutoAttackTarget(self, -1, false);
-                s_combatTargetHoldKey = -1;
-                s_combatTargetHoldSince = 0;
-                *ioTrackedKey = -1;
-                *ioTrackedSince = 0;
-                return false;
-            }
-        } else {
-            s_combatTargetHoldKey = nearestKey;
-            s_combatTargetHoldSince = now;
-        }
-
-        bool firedThisTick = false;
-        if (canFire) {
-            if (targetChanged || firstEnter) {
-                emitCorrelatedHumanInput(0, 0.0f, 0.0f);
-            }
-            firedThisTick = fireCombatSkillAttack(self, player, nearestKey, nearestMonCoord, atkDir);
-            if (firedThisTick) {
-                s_lastAttackFiredTime = now;
-                s_nextSkillAtkInterval = getNaturalAttackInterval(self);
-                s_hnrShotsFiredOnSpot++;
-                static NSTimeInterval s_lastLowLvlLog = 0;
-                if (now - s_lastLowLvlLog >= 4.0) {
-                    s_lastLowLvlLog = now;
-                    ROL_Log(@"[ROLAuto Combat] ⚔️ Hero Lv%d đánh quái key=%d tại (%d, %d), dist=%.1f ô, skillId=%d, mp=%d (cadence=%.2fs)",
-                            (int)cfg.heroLevel, nearestKey, nearestMonCoord.x, nearestMonCoord.y, monDist, s_lastSelectedCombatSkillId, curHeroMp, atkInterval);
-                }
-            } else {
-                // Mục tiêu vừa chết hoặc bước ra ngoài tầm cung -> Xoá delay chuyển mục tiêu để nhịp kế tiếp bắn/bước ngay!
-                s_targetSwitchReactUntil = 0;
-            }
-        } else {
-            static NSTimeInterval s_lastWaitDiag = 0;
-            if (now - s_lastWaitDiag >= 4.0) {
-                s_lastWaitDiag = now;
-                ROL_Log(@"[ROLAuto CombatWait] key=%d dist=%.1f waitReact=%d animBusy=%d(isAtk=%d) dt=%.2f/%.2f",
-                        nearestKey, monDist, waitingReaction?1:0, animBusy?1:0, isAttacking?1:0, (float)(now - s_lastAttackFiredTime), atkInterval);
-            }
-        }
-        if (!firedThisTick && GameBootstrap_UpdatePendingAttack) {
-            GameBootstrap_UpdatePendingAttack(self);
-        }
-    }
-
-    g_statusText = [NSString stringWithFormat:@"⚔️ %@ (%d quái, cự ly %.1f ô) 🎯", combatLabel, MAX(scanMonCount, monNear), monDist];
-    return true;
 }
 
 static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg, NSTimeInterval now) {
@@ -34458,9 +30086,7 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     }
 
-    // Tự động duy trì Chiêu 220 (Elf) & Swell Life 48 (DK) định kỳ
-    tryBuffElfSkill220(self);
-    tryBuffDkSwellLife(self);
+    syncFarmerHelperMainSkill(self, cfg);
     
     // GHI NHẬN LỘ TRÌNH THỰC TẾ (ROUTE RECORDING ENGINE)
     static NSTimeInterval s_lastBreadcrumbRecordTime = 0;
@@ -35527,7 +31153,6 @@ static void hook_GameBootstrap_Update(void *self) {
             s_lastBatterySaverPeriodicCheck = now;
             if (cfg.combatMode == 0) {
                 if (cfg.enableMuHelper) ensureHelperRunning(self);
-                configureHelperLootMode(self, false);
                 g_statusText = [NSString stringWithFormat:@"🎯 Cắm máy MU Helper tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
             } else if (cfg.combatMode == 1) {
                 if (cfg.enableMuHelper) ensureHelperRunning(self);
@@ -36161,8 +31786,6 @@ static void hook_GameBootstrap_Update(void *self) {
                                 cfg.characterName ?: @"Hero", (long)cfg.heroLevel, candidateOrbName, candidateOrbSlot, candidateSkillId);
                         MuLoginClient_SendItemUse(loginClient, candidateOrbSlot, 0xFF, 0);
                         invalidateOwnedSkillScan();
-                        s_lastSelectedCombatSkillId = -1;
-                        ensureBootstrapAttackSkillSelected(self, cfg);
                         recordRolFarmEvent([NSString stringWithFormat:@"✨ Tự học %@ (Skill %d)", candidateOrbName, candidateSkillId]);
                         s_pendingOrbSlot = -1;
                     }
@@ -36407,16 +32030,9 @@ static void hook_GameBootstrap_Update(void *self) {
                 }
             }
             
-            // Nếu bị quái đánh trong khi hộ vệ: Tự vệ & Nhặt đồ
-            int monNear = 0;
-            @try { if (GameBootstrap_HelperMonstersNear) monNear = GameBootstrap_HelperMonstersNear(self); } @catch (id ex) {}
-            int attackersNear = 0;
-            @try { if (GameBootstrap_HelperAttackersNear) attackersNear = GameBootstrap_HelperAttackersNear(self); } @catch (id ex) {}
-            if (attackersNear > 0 || monNear > 0) {
-                if (GameBootstrap_EngageNearestMonster) GameBootstrap_EngageNearestMonster(self);
-                if (GameBootstrap_UpdatePendingAttack) GameBootstrap_UpdatePendingAttack(self);
-            }
-            runSmartLoot(self, true);
+            // Let the native helper defend and obtain items while the buffer is nearby.
+            if (dist <= (int)cfg.elfFollowDistance) ensureHelperRunning(self);
+            else stopHelperOnlyIfActive(self);
             return;
         } else {
             // Nếu chưa thấy nhân vật mục tiêu trong map hiện tại:
@@ -36740,7 +32356,9 @@ static void hook_GameBootstrap_Update(void *self) {
                 int curAim = (g_offset_aimTarget > 0) ? *(int32_t *)((uintptr_t)self + g_offset_aimTarget) : -1;
                 void *plr = GameBootstrap_get_Player ? GameBootstrap_get_Player(self) : NULL;
                 bool isPlrAtk = (plr && PlayerController_get_IsAttacking) ? PlayerController_get_IsAttacking(plr) : false;
-                if (nearAtk > 0 || nearMon > 0 || curAim >= 0 || isPlrAtk || s_cachedMonstersNear > 0 || s_cachedAttackersNear > 0 || isHeroActivelyTakingDamage() || (now - s_globalLastMonsterSeenTime < 8.0) || (now - s_globalLastDropSeenTime < 6.0)) {
+                bool helperPicking = g_offset_pendingPickup && isHelperActive(self) &&
+                    *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) >= 0;
+                if (nearAtk > 0 || nearMon > 0 || curAim >= 0 || isPlrAtk || s_cachedMonstersNear > 0 || s_cachedAttackersNear > 0 || isHeroActivelyTakingDamage() || helperPicking) {
                     inCombatStationary = true;
                 }
             } @catch (id ex) {}
@@ -36950,7 +32568,6 @@ run_main_fsm:
                     ensureHelperRunning(self);
                 }
                 if (cfg.combatMode == 0) {
-                    configureHelperLootMode(self, false);
                     g_statusText = [NSString stringWithFormat:@"🎯 Đã đến bãi. Cắm máy MU Helper tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
                     ROL_Log(@"[ROLAuto Nav] ✅ Đã đến bãi train (%d, %d). Kích hoạt MU Helper cắm bãi tại chỗ!",
                             cfg.targetSpot.x, cfg.targetSpot.y);
@@ -37121,11 +32738,9 @@ run_main_fsm:
                 s_humanActiveTarget = { -1, -1 };
                 
                 if (cfg.combatMode == 0) {
-                    configureHelperLootMode(self, false);
                     ensureHelperRunning(self);
                     g_statusText = [NSString stringWithFormat:@"🎯 Đã đến bãi. Farm tại chỗ (MU Helper) tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
                 } else if (cfg.combatMode == 1) {
-                    configureHelperLootMode(self, true);
                     ensureHelperRunning(self);
                     g_statusText = [NSString stringWithFormat:@"Đã đến bãi. Bắt đầu tuần tra bán kính %d ô 🔄", cfg.farmRadius];
                 } else {
@@ -37322,306 +32937,11 @@ run_main_fsm:
                 break;
             }
             
-            // ==============================================================================
-            // ƯU TIÊN #1 TRÊN ĐƯỜNG DI CHUYỂN: NHẶT SẠCH ĐỒ / NGỌC / ZEN LÀ TRÊN HẾT
-            // ==============================================================================
-            if (!inTownSafe && cfg.lootMode != 2 && !(cfg.highLevelGrassAuto && cfg.heroLevel >= 80) && !s_manualGotoActive) {
-                bool navCriticalDanger = (getHeroHpPercent() < 25.0f && isHeroActivelyTakingDamage());
-                ROLDropCandidate navBestItem, navBestMoney;
-                initDropCandidate(&navBestItem);
-                initDropCandidate(&navBestMoney);
-                int navImmPicked = 0;
-                scanGroundDrops(self, cfg.currentCoord, 14.0f, &navBestItem, &navBestMoney, &navImmPicked);
-                if (rolExecutePriorityDropWalk(self, cfg, now, &navBestItem, &navBestMoney, (TileCoord){0, 0}, 999.0f, navCriticalDanger)) {
-                    s_navCoordChangeTime = now;
-                    setAutoAttackTarget(self, -1, false);
-                    break;
-                }
-            }
-
-            // ==============================================================================
-            // GẶP QUÁI TRÊN ĐƯỜNG LÀ ĐÁNH (DÀNH CHO FARMER) + TỰ VỆ KHI BỊ TẤN CÔNG
-            // ==============================================================================
-            static bool s_wasInNavDefenseCombat = false;
-            static int s_navDefenseMonKey = -1;
-            static NSTimeInterval s_navDefenseStartTime = 0;
-            static NSTimeInterval s_navDefenseChainStart = 0;
-            static NSTimeInterval s_navDefenseChainCooldownUntil = 0;
-            static NSTimeInterval s_lastNavDefenseMonsterTime = 0;
-            static NSTimeInterval s_lastNavDefenseEngageTime = 0;
-            
-            int curNavMapIdx = getCurrentMapIndex(self);
-            bool isTarkanNav = (curNavMapIdx == 8) ||
-                               [cfg.currentMapName localizedCaseInsensitiveContainsString:@"Tarkan"] ||
-                               [cfg.targetMapName localizedCaseInsensitiveContainsString:@"Tarkan"];
-            bool skipNavDefenseForNonFarmerTarkan = (isTarkanNav && (!cfg.isFarmer || isSuperVipAccount(cfg)));
-
-            if (!inTownSafe && cfg.navKillHostileMonsters && !skipNavDefenseForNonFarmerTarkan) {
-                int attackersNear = 0;
-                @try {
-                    if (GameBootstrap_HelperAttackersNear) attackersNear = GameBootstrap_HelperAttackersNear(self);
-                } @catch (id ex) {}
-                
-                bool heroNavUnderAtk = isHeroActivelyTakingDamage();
-                bool chainStridePause = (!heroNavUnderAtk && distToFinalDest > 20.0f && now < s_navDefenseChainCooldownUntil);
-                // Farmer chạy từ bãi này sang bãi kia: chủ động quét rộng quái trên đường để vừa đi vừa đánh!
-                float navScanRadius = 0.0f;
-                if (heroNavUnderAtk || attackersNear > 0) {
-                    navScanRadius = isHeroUsingBow(self) ? 8.5f : 6.0f;
-                } else if (!chainStridePause && cfg.isFarmer && !s_manualGotoActive) {
-                    navScanRadius = isHeroUsingBow(self) ? 8.0f : 6.0f;
-                } else if (!chainStridePause && cfg.heroLevel > 0 && cfg.heroLevel < 35) {
-                    navScanRadius = 2.5f;
-                }
-
-                int maxSafeNavLvl = 999, navArmorPcs = 5;
-                bool lowLvlNavProtect = getLowLevelFarmerMaxSafeMonLevel(self, cfg, &maxSafeNavLvl, &navArmorPcs);
-                int navMonKey = -1;
-                TileCoord navMonCoord = {0, 0};
-                if (navScanRadius > 0.1f) {
-                    scanMonstersNearHero(self, cfg.currentCoord, navScanRadius, &navMonKey, &navMonCoord);
-                } else if (lowLvlNavProtect) {
-                    // Vẫn quét radar quái vượt cấp dọc đường ngay cả khi tạm ngắt đánh để A* và bộ né lách kịp thời!
-                    scanMonstersNearHero(self, cfg.currentCoord, 8.5f, NULL, NULL);
-                }
-                if (navMonKey < 0 && heroNavUnderAtk) {
-                    scanMonstersNearHero(self, cfg.currentCoord, 8.5f, &navMonKey, &navMonCoord);
-                }
-
-                // TRÊN ĐƯỜNG ĐI: CHỈ NÉ BOSS VƯỢT TRẦN QUÁ LỚN HOẶC KHI MÁU NGUY KỊCH (< 35%);
-                // CÒN QUÁI VƯỢT CẤP THÔNG THƯỜNG THÌ ĐÁNH HIT-AND-RUN TIÊU DIỆT NGAY DỌC ĐƯỜNG!
-                int maxNavHuntLvl = maxSafeNavLvl + (isHeroUsingBow(self) ? 22 : 15);
-                bool navExtremeBossOrPanic = (lowLvlNavProtect &&
-                                              ((s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5) &&
-                                                s_lastScanDangerMon.monLevel > maxNavHuntLvl && s_lastScanDangerMon.dist <= 7.0f) ||
-                                               (getHeroHpPercent() > 0.0f && getHeroHpPercent() < 35.0f && heroNavUnderAtk)));
-                if (navExtremeBossOrPanic) {
-                    navMonKey = -1;
-                    if (s_wasInNavDefenseCombat) {
-                        s_wasInNavDefenseCombat = false;
-                        setAutoAttackTarget(self, -1, false);
-                    }
-                    stopHelperOnlyIfActive(self);
-                    if (getHeroHpPercent() < 80.0f && GameBootstrap_HelperDrinkHpPotion) {
-                        @try { GameBootstrap_HelperDrinkHpPotion(self); } @catch (id ex) {}
-                    }
-                    TileCoord refAvoid = (s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5)) ? s_lastScanDangerMon.coord : navMonCoord;
-                    if (refAvoid.x > 0) {
-                        float dxAway = (float)(cfg.currentCoord.x - refAvoid.x);
-                        float dyAway = (float)(cfg.currentCoord.y - refAvoid.y);
-                        if (hypotf(dxAway, dyAway) < 0.1f) { dxAway = -1.0f; dyAway = 0.0f; }
-                        float baseAng = atan2f(dyAway, dxAway);
-                        float toGoalAng = atan2f((float)(targetWp.y - cfg.currentCoord.y), (float)(targetWp.x - cfg.currentCoord.x));
-                        static const float kNavDodgeDeg[11] = { 0.0f, 35.0f, -35.0f, 65.0f, -65.0f, 95.0f, -95.0f, 125.0f, -125.0f, 155.0f, 180.0f };
-                        TileCoord bestNavDodge = { 0, 0 };
-                        float bestNavDodgeScore = -99999.0f;
-                        for (int di = 0; di < 11; di++) {
-                            float rad = baseAng + kNavDodgeDeg[di] * (3.14159265f / 180.0f);
-                            for (int sd = 9; sd >= 5; sd -= 2) {
-                                int nx = cfg.currentCoord.x + (int)roundf(cosf(rad) * (float)sd);
-                                int ny = cfg.currentCoord.y + (int)roundf(sinf(rad) * (float)sd);
-                                if (nx <= 5 || nx >= 250 || ny <= 5 || ny >= 250) continue;
-                                if (!SafeAStar::isRawWalkable(self, nx, ny)) continue;
-                                TileCoord cand = { nx, ny };
-                                float minDng = hypotf((float)(nx - refAvoid.x), (float)(ny - refAvoid.y));
-                                if (minDng < 5.0f) continue;
-                                float angDiffGoal = fabsf(atan2f(sinf(rad - toGoalAng), cosf(rad - toGoalAng)));
-                                float sc = minDng * 3.5f - angDiffGoal * 3.2f;
-                                if (SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false)) sc += 10.0f;
-                                if (sc > bestNavDodgeScore) {
-                                    bestNavDodgeScore = sc;
-                                    bestNavDodge = cand;
-                                }
-                                break;
-                            }
-                        }
-                        if (bestNavDodge.x > 0 && bestNavDodge.y > 0) {
-                            s_navCoordChangeTime = now;
-                            g_statusText = [NSString stringWithFormat:@"🏃 Giữ khoảng cách an toàn trên đường -> (%d,%d)...", bestNavDodge.x, bestNavDodge.y];
-                            stepTowardsTarget(self, cfg.currentCoord, bestNavDodge);
-                            break;
-                        }
-                    }
-                }
-                
-                bool fightingOverLvlNav = (lowLvlNavProtect && navMonKey >= 0 && s_lastSelectedTargetMonLevel > maxSafeNavLvl);
-                bool inNavDefense = (navMonKey >= 0);
-                if (inNavDefense) {
-                    s_lastNavDefenseMonsterTime = now;
-                    if (s_navDefenseMonKey != navMonKey) {
-                        s_navDefenseMonKey = navMonKey;
-                        s_navDefenseStartTime = now; // Làm mới thời gian tiêu diệt mỗi con quái gặp dọc đường!
-                    }
-                    if (!s_wasInNavDefenseCombat) {
-                        s_navDefenseChainStart = now;
-                    }
-                } else {
-                    s_navDefenseMonKey = -1;
-                    s_navDefenseChainStart = 0;
-                }
-                
-                // Quái vượt cấp Hit-and-Run cho phép tới 11.5s để vừa lùi vừa bắn hạ gọn; quái thường 5.8s
-                double maxSingleNavMonSec = fightingOverLvlNav ? 11.5 : 5.8;
-                if (s_wasInNavDefenseCombat && s_navDefenseStartTime > 0 && (now - s_navDefenseStartTime > maxSingleNavMonSec)) {
-                    if (navMonKey >= 0) blacklistMonsterKey(navMonKey, now + 12.0);
-                    inNavDefense = false;
-                    s_wasInNavDefenseCombat = false;
-                    s_navDefenseMonKey = -1;
-                    setAutoAttackTarget(self, -1, false);
-                } else if (s_wasInNavDefenseCombat && !heroNavUnderAtk && distToFinalDest > 20.0f &&
-                           s_navDefenseChainStart > 0 && (now - s_navDefenseChainStart > 18.0)) {
-                    s_navDefenseChainCooldownUntil = now + 4.5;
-                    inNavDefense = false;
-                    s_wasInNavDefenseCombat = false;
-                    s_navDefenseMonKey = -1;
-                    s_navDefenseChainStart = 0;
-                    setAutoAttackTarget(self, -1, false);
-                }
-                
-                if (inNavDefense && navMonKey >= 0) {
-                    s_navCoordChangeTime = now;
-                    bool navBow = isHeroUsingBow(self);
-                    float defDist = (navMonCoord.x > 0) ? hypotf((float)(navMonCoord.x - cfg.currentCoord.x), (float)(navMonCoord.y - cfg.currentCoord.y)) : 999.0f;
-                    float maxAtkDist = navBow ? (fightingOverLvlNav ? 5.65f : 5.50f) : 1.95f;
-                    static int s_navHnrShotsOnSpot = 0;
-                    static TileCoord s_navHnrLastCoord = { 0, 0 };
-                    static NSTimeInterval s_navKiteUntil = 0;
-                    static TileCoord s_navKiteTarget = { 0, 0 };
-                    static NSTimeInterval s_lastNavKiteAt = 0;
-                    if (cfg.currentCoord.x != s_navHnrLastCoord.x || cfg.currentCoord.y != s_navHnrLastCoord.y) {
-                        s_navHnrLastCoord = cfg.currentCoord;
-                        s_navHnrShotsOnSpot = 0;
-                    }
-
-                    if (!s_wasInNavDefenseCombat) {
-                        s_wasInNavDefenseCombat = true;
-                        s_navDefenseStartTime = now;
-                        ROL_Log(@"[ROLAuto NavDefense] ⚔️ Gặp quái trên đường key=%d(Lv%d) tại (%d,%d) (dist=%.1f ô) -> %@!",
-                                navMonKey, s_lastSelectedTargetMonLevel, navMonCoord.x, navMonCoord.y, defDist,
-                                fightingOverLvlNav ? @"Hit & Run tiêu diệt" : @"Áp sát tiêu diệt");
-                        if (defDist <= maxAtkDist && (!fightingOverLvlNav || !navBow || defDist >= 4.2f)) {
-                            if (player && PlayerController_Halt) PlayerController_Halt(player);
-                            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-                            if (GameBootstrap_StopWalkForCast) GameBootstrap_StopWalkForCast(self);
-                            releaseVirtualJoystick(self);
-                        }
-                        resetStepSubTarget();
-                        s_finalTarget = { -1, -1 };
-                    }
-                    
-                    stopHelperOnlyIfActive(self);
-                    
-                    @try {
-                        if (getHeroHpPercent() < 75.0f && GameBootstrap_HelperDrinkHpPotion) {
-                            GameBootstrap_HelperDrinkHpPotion(self);
-                        }
-                        if (getHeroMpPercent() < 50.0f) {
-                            if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-                            else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
-                        }
-                    } @catch (id ex) {}
-
-                    // Hit-and-Run dọc đường khi đánh quái cấp cao hơn nhân vật
-                    if (s_navKiteUntil > now && s_navKiteTarget.x > 0) {
-                        if (hypotf((float)(cfg.currentCoord.x - s_navKiteTarget.x), (float)(cfg.currentCoord.y - s_navKiteTarget.y)) > 1.15f) {
-                            if (!navBow) setAutoAttackTarget(self, -1, false);
-                            stepTowardsTarget(self, cfg.currentCoord, s_navKiteTarget);
-                            g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d trên đường -> (%d,%d)!", s_lastSelectedTargetMonLevel, s_navKiteTarget.x, s_navKiteTarget.y];
-                            break;
-                        }
-                        s_navKiteUntil = 0;
-                    }
-                    bool needNavHitRun = fightingOverLvlNav && (now - s_lastNavKiteAt >= 0.75) &&
-                                         (navBow ? (defDist <= 3.1f || (defDist <= 4.3f && s_navHnrShotsOnSpot >= 1))
-                                                 : ((defDist <= 2.5f && s_navHnrShotsOnSpot >= 1) || getHeroHpPercent() < 60.0f));
-                    if (needNavHitRun && navMonCoord.x > 0) {
-                        float ax = (float)(cfg.currentCoord.x - navMonCoord.x);
-                        float ay = (float)(cfg.currentCoord.y - navMonCoord.y);
-                        float al = hypotf(ax, ay);
-                        if (al < 0.01f) { ax = -1.0f; ay = 0.0f; } else { ax /= al; ay /= al; }
-                        const float kAng[5] = { 0.0f, 35.0f, -35.0f, 68.0f, -68.0f };
-                        TileCoord picked = { 0, 0 };
-                        float bestSc = -9999.0f;
-                        for (int ai = 0; ai < 5; ai++) {
-                            float r = atan2f(ay, ax) + kAng[ai] * (3.14159265f / 180.0f);
-                            int kx = cfg.currentCoord.x + (int)roundf(cosf(r) * 4.0f);
-                            int ky = cfg.currentCoord.y + (int)roundf(sinf(r) * 4.0f);
-                            if (kx <= 5 || kx >= 250 || ky <= 5 || ky >= 250) continue;
-                            if (!SafeAStar::isRawWalkable(self, kx, ky)) continue;
-                            TileCoord c = { kx, ky };
-                            if (!SafeAStar::hasLineOfSight(self, cfg.currentCoord, c, false)) continue;
-                            float dm = hypotf((float)(kx - navMonCoord.x), (float)(ky - navMonCoord.y));
-                            float sc = dm * 2.5f - hypotf((float)(kx - targetWp.x), (float)(ky - targetWp.y)) * 0.15f;
-                            if (sc > bestSc) { bestSc = sc; picked = c; }
-                        }
-                        if (picked.x > 0) {
-                            s_lastNavKiteAt = now;
-                            s_navKiteTarget = picked;
-                            s_navKiteUntil = now + 0.58;
-                            s_navHnrShotsOnSpot = 0;
-                            if (!navBow) setAutoAttackTarget(self, -1, false);
-                            stepTowardsTarget(self, cfg.currentCoord, picked);
-                            g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d trên đường -> (%d,%d)!", s_lastSelectedTargetMonLevel, picked.x, picked.y];
-                            break;
-                        }
-                    }
-                    
-                    TileCoord defCoord = navMonCoord;
-                    bool defHasLos = (defDist <= 1.5f || heroNavUnderAtk) ? true : SafeAStar::hasLineOfSight(self, cfg.currentCoord, defCoord, false);
-                    if (defDist <= maxAtkDist && defHasLos) {
-                        if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
-                            if (PlayerController_Halt) PlayerController_Halt(player);
-                            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-                            releaseVirtualJoystick(self);
-                        }
-                        static NSTimeInterval s_nextNavDefenseInterval = 0.62;
-                        if (now - s_lastNavDefenseEngageTime >= s_nextNavDefenseInterval) {
-                            s_lastNavDefenseEngageTime = now;
-                            s_nextNavDefenseInterval = getNaturalAttackInterval(self);
-                            s_navHnrShotsOnSpot++;
-                            @try {
-                                setAutoAttackTarget(self, navMonKey, true);
-                                int defDir = 0;
-                                if (player && PlayerController_TileCenter && PlayerController_get_Position && defCoord.x > 0) {
-                                    UnityVector3 hPos = PlayerController_get_Position(player);
-                                    UnityVector3 mPos = PlayerController_TileCenter(player, defCoord.x, defCoord.y);
-                                    float dx = mPos.x - hPos.x, dz = mPos.z - hPos.z;
-                                    float deg = atan2f(dx, dz) * (180.0f / (float)M_PI);
-                                    if (deg < 0.0f) deg += 360.0f;
-                                    *(float *)((uintptr_t)player + 0x64) = deg;
-                                    *(float *)((uintptr_t)player + 0x1b0) = deg;
-                                    defDir = (int)roundf(deg / 45.0f) % 8;
-                                }
-                                bool navFired = fireCombatSkillAttack(self, player, navMonKey, defCoord, defDir);
-                                if (!navFired && GameBootstrap_UpdatePendingAttack) GameBootstrap_UpdatePendingAttack(self);
-                            } @catch (id ex) {}
-                        }
-                    } else if (defCoord.x > 0) {
-                        TileCoord approachPt = navBow
-                            ? findClearShotStance(self, cfg.currentCoord, defCoord, fightingOverLvlNav ? 5.20f : (maxAtkDist - 0.70f))
-                            : SafeAStar::snapToWalkable(self, defCoord);
-                        stepTowardsTarget(self, cfg.currentCoord, approachPt);
-                    }
-                    
-                    g_statusText = fightingOverLvlNav
-                        ? [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d trên đường (%.1f ô)!", s_lastSelectedTargetMonLevel, defDist]
-                        : [NSString stringWithFormat:@"⚔️ Gặp quái trên đường (%.1f ô) -> Đang đánh!", defDist];
-                    break;
-                } else {
-                    if (s_wasInNavDefenseCombat) {
-                        s_wasInNavDefenseCombat = false;
-                        setAutoAttackTarget(self, -1, false);
-                        s_navCoordChangeTime = now;
-                    }
-                }
-            } else {
-                s_wasInNavDefenseCombat = false;
-            }
-            
+            // Route movement owns the character until it reaches the farming spot.
+            stopHelperOnlyIfActive(self);
             g_statusText = (s_denseRouteCount > 0 && g_corridorStepIdx >= 0 && g_corridorStepIdx <= s_bestDestWpIdx)
                 ? [NSString stringWithFormat:@"Hành lang ngắn [%d/%d]: (%d, %d)...", g_corridorStepIdx, s_bestDestWpIdx, targetWp.x, targetWp.y]
                 : [NSString stringWithFormat:@"Tiến vào bãi train (%d, %d)...", targetWp.x, targetWp.y];
-            runSmartLoot(self, true);
             stepTowardsTarget(self, cfg.currentCoord, targetWp);
             break;
         }
@@ -37654,13 +32974,7 @@ run_main_fsm:
                 break;
             }
             
-            // SMART WHITE-NAME PK & PARTY COORDINATOR (BẢO VỆ BÃI & CHỮ TRẮNG)
-            runSmartPkAndPartyCoordinator(self);
-            if (g_pkEngaged) {
-                // Đang giao tranh PK tự vệ -> VẪN LUÔN DUY TRÌ NHẶT ĐỒ/ZEN ĐỂ KHÔNG BỎ SÓT VẬT PHẨM QUÝ!
-                runSmartLoot(self, true);
-                break;
-            }
+            syncNativeHelperParty(self);
 
             // ==============================================================================
             // TỰ ĐỘNG GHI NHỚ BÃI ĐÁNH CUỐI CÙNG LÀM BÃI TRAIN MẶC ĐỊNH
@@ -37870,134 +33184,159 @@ run_main_fsm:
                     break;
                 }
                 
-                // ==============================================================================
-                // CHẾ ĐỘ 0 (v162): THUẦN MU HELPER ĐÁNH LIÊN TỤC + HỖ TRỢ NHẶT ƯU TIÊN NGỌC/ĐỒ QUÝ/ZEN
-                // KHÔNG chạy tryRunPatrolCombatOrLoot (approach/strafe/chờ 3s tắt Helper) gây gián đoạn đánh quái!
-                // Chỉ tắt Helper khi thực sự cần chạy ra ngoài tầm Helper để nhặt Ngọc / Đồ quý / Zen, nhặt xong bật lại NGAY!
-                // ==============================================================================
-                tryBuffElfSkill220(self);
-                tryBuffDkSwellLife(self);
+                bool isDevias3PlusSpotFarmer = cfg.isFarmer &&
+                    isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset);
+                static NSTimeInterval s_pureHelperLastMonSeen = 0;
+                static NSTimeInterval s_pureHelperLastMultiMonSeen = 0;
+                static NSTimeInterval s_lastPureDensityScan = 0;
+                static int s_cachedAnchorMonCount = 0;
+                static NSTimeInterval s_spotCompetitorPresentSince = 0;
+                static TileCoord s_lastPureSpotAnchor = {0, 0};
+                static int s_curAnchorSampleCnt = 0;
+                static int s_curAnchorMonSum = 0;
+                static int s_curAnchorPeakMon = 0;
+                if (s_pureHelperLastMonSeen == 0 || s_lastPureSpotAnchor.x != validAnchor.x || s_lastPureSpotAnchor.y != validAnchor.y) {
+                    s_pureHelperLastMonSeen = now;
+                    s_pureHelperLastMultiMonSeen = now;
+                    s_lastPureDensityScan = 0;
+                    s_cachedAnchorMonCount = 0;
+                    s_spotCompetitorPresentSince = 0;
+                    s_lastPureSpotAnchor = validAnchor;
+                    s_curAnchorSampleCnt = 0;
+                    s_curAnchorMonSum = 0;
+                    s_curAnchorPeakMon = 0;
+                }
 
-                // Từ Lv >= 35 hoặc map >= Devias 3 (hoặc SuperVip/non-farmer): Dùng thuần MU Helper đánh + nhặt đồ gốc của game!
-                bool isDevias3PlusSpotFarmer = (cfg.isFarmer && isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset));
-                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 35 || isDevias3PlusSpotFarmer || cfg.heroLevel == 0 || (!cfg.isFarmer && isSuperVipAccount(cfg))));
-                if (usePureHelperMode) {
-                    static int s_spotLootKey = -1;
-                    static NSTimeInterval s_spotLootSeenAt = 0;
-                    static NSTimeInterval s_spotLootWalkSince = 0;
-                    static float s_spotLootMinDist = 9999.0f;
-                    static NSTimeInterval s_pureHelperLastMonSeen = 0;
-                    static NSTimeInterval s_pureHelperLastMultiMonSeen = 0;
-                    static NSTimeInterval s_lastPureDensityScan = 0;
-                    static int s_cachedAnchorMonCount = 0;
-                    static NSTimeInterval s_spotCompetitorPresentSince = 0;
-                    static TileCoord s_lastPureSpotAnchor = {0, 0};
-                    static int s_curAnchorSampleCnt = 0;
-                    static int s_curAnchorMonSum = 0;
-                    static int s_curAnchorPeakMon = 0;
-                    if (s_pureHelperLastMonSeen == 0 || s_lastPureSpotAnchor.x != validAnchor.x || s_lastPureSpotAnchor.y != validAnchor.y) {
-                        s_pureHelperLastMonSeen = now;
-                        s_pureHelperLastMultiMonSeen = now;
-                        s_lastPureDensityScan = 0;
-                        s_cachedAnchorMonCount = 0;
-                        s_spotCompetitorPresentSince = 0;
-                        s_lastPureSpotAnchor = validAnchor;
-                        s_curAnchorSampleCnt = 0;
-                        s_curAnchorMonSum = 0;
-                        s_curAnchorPeakMon = 0;
+                // Kiểm tra mật độ quái liên tục quanh bãi (phân biệt bãi 2-3+ quái ra đều với góc cụt chỉ 0-1 con!)
+                int spotMonNear = 0;
+                int spotAtkNear = 0;
+                @try {
+                    if (GameBootstrap_HelperMonstersNear) spotMonNear = GameBootstrap_HelperMonstersNear(self);
+                    if (GameBootstrap_HelperAttackersNear) spotAtkNear = GameBootstrap_HelperAttackersNear(self);
+                } @catch (id ex) {}
+                float checkMonRng = MAX((float)cfg.farmRadius + 1.5f, 8.5f);
+                if (now - s_lastPureDensityScan >= 1.5 || spotMonNear == 0) {
+                    s_lastPureDensityScan = now;
+                    s_cachedAnchorMonCount = scanMonstersNearHero(self, validAnchor, checkMonRng, NULL, NULL);
+                }
+                int effectiveMonCnt = MAX(s_cachedAnchorMonCount, MAX(spotMonNear, spotAtkNear));
+                bool isPlrAtk = (player && PlayerController_get_IsAttacking ? PlayerController_get_IsAttacking(player) : false);
+                bool hasMonNow = (effectiveMonCnt > 0 || isPlrAtk || isHeroActivelyTakingDamage());
+                bool hasDenseMonNow = (effectiveMonCnt >= 2);
+                if (hasMonNow) {
+                    s_pureHelperLastMonSeen = now;
+                }
+                if (hasDenseMonNow) {
+                    s_pureHelperLastMultiMonSeen = now;
+                }
+
+                // Với Farmer Devias 3+: chỉ chọn/đổi bãi trong 10-15 phút đầu sau khi rời Safezone / đăng nhập,
+                // sau đó chốt & khóa cố định bãi đông quái nhất không có người (không tự đổi bãi nữa cho tới lần về Safezone hoặc đăng nhập lại)!
+                if (isDevias3PlusSpotFarmer && !inTownSafe && !inSafeZone && curMapIdx == targetMapIdx) {
+                    if (s_bestScoutMapIdx >= 0 && s_bestScoutMapIdx != curMapIdx && !s_spotLockedForSession) {
+                        rolResetSpotScoutSession("map_changed");
+                    }
+                    if (s_spotScoutWindowStart == 0 && !s_spotLockedForSession) {
+                        s_spotScoutWindowStart = now;
+                        s_spotScoutWindowSec = 600.0 + (double)arc4random_uniform(301);
+                        ROL_Log(@"[ROLAuto SpotScout] 🧭 Bắt đầu cửa sổ chọn bãi %.1f phút tại map %d (tự chốt bãi đông quái & trống người nhất)!",
+                                s_spotScoutWindowSec / 60.0, curMapIdx);
                     }
 
-                    // Kiểm tra mật độ quái liên tục quanh bãi (phân biệt bãi 2-3+ quái ra đều với góc cụt chỉ 0-1 con!)
-                    int spotMonNear = 0;
-                    int spotAtkNear = 0;
-                    @try {
-                        if (GameBootstrap_HelperMonstersNear) spotMonNear = GameBootstrap_HelperMonstersNear(self);
-                        if (GameBootstrap_HelperAttackersNear) spotAtkNear = GameBootstrap_HelperAttackersNear(self);
-                    } @catch (id ex) {}
-                    float checkMonRng = MAX((float)cfg.farmRadius + 1.5f, 8.5f);
-                    if (now - s_lastPureDensityScan >= 1.5 || spotMonNear == 0) {
-                        s_lastPureDensityScan = now;
-                        s_cachedAnchorMonCount = scanMonstersNearHero(self, validAnchor, checkMonRng, NULL, NULL);
-                    }
-                    int effectiveMonCnt = MAX(s_cachedAnchorMonCount, MAX(spotMonNear, spotAtkNear));
-                    bool isPlrAtk = (player && PlayerController_get_IsAttacking ? PlayerController_get_IsAttacking(player) : false);
-                    bool hasMonNow = (effectiveMonCnt > 0 || isPlrAtk || isHeroActivelyTakingDamage());
-                    bool hasDenseMonNow = (effectiveMonCnt >= 2);
-                    if (hasMonNow) {
-                        s_pureHelperLastMonSeen = now;
-                    }
-                    if (hasDenseMonNow) {
-                        s_pureHelperLastMultiMonSeen = now;
-                    }
-
-                    // Với Farmer Devias 3+: chỉ chọn/đổi bãi trong 10-15 phút đầu sau khi rời Safezone / đăng nhập,
-                    // sau đó chốt & khóa cố định bãi đông quái nhất không có người (không tự đổi bãi nữa cho tới lần về Safezone hoặc đăng nhập lại)!
-                    if (isDevias3PlusSpotFarmer && !inTownSafe && !inSafeZone && curMapIdx == targetMapIdx) {
-                        if (s_bestScoutMapIdx >= 0 && s_bestScoutMapIdx != curMapIdx && !s_spotLockedForSession) {
-                            rolResetSpotScoutSession("map_changed");
+                    if (!s_spotLockedForSession) {
+                        static NSTimeInterval s_lastSpotCompScan = 0;
+                        static int s_cachedSpotCompCount = 0;
+                        if (now - s_lastSpotCompScan >= 2.0) {
+                            s_lastSpotCompScan = now;
+                            s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
                         }
-                        if (s_spotScoutWindowStart == 0 && !s_spotLockedForSession) {
-                            s_spotScoutWindowStart = now;
-                            s_spotScoutWindowSec = 600.0 + (double)arc4random_uniform(301);
-                            ROL_Log(@"[ROLAuto SpotScout] 🧭 Bắt đầu cửa sổ chọn bãi %.1f phút tại map %d (tự chốt bãi đông quái & trống người nhất)!",
-                                    s_spotScoutWindowSec / 60.0, curMapIdx);
+                        if (s_cachedSpotCompCount > 0) {
+                            if (s_spotCompetitorPresentSince == 0) s_spotCompetitorPresentSince = now;
+                        } else {
+                            s_spotCompetitorPresentSince = 0;
                         }
 
-                        if (!s_spotLockedForSession) {
-                            static NSTimeInterval s_lastSpotCompScan = 0;
-                            static int s_cachedSpotCompCount = 0;
-                            if (now - s_lastSpotCompScan >= 2.0) {
-                                s_lastSpotCompScan = now;
-                                s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
+                        if (s_cachedSpotCompCount == 0 && validAnchor.x > 0 && (now - s_lastScoutSampleAt >= 4.0)) {
+                            s_lastScoutSampleAt = now;
+                            if (effectiveMonCnt > 0) {
+                                s_curAnchorSampleCnt++;
+                                s_curAnchorMonSum += effectiveMonCnt;
+                                if (effectiveMonCnt > s_curAnchorPeakMon) s_curAnchorPeakMon = effectiveMonCnt;
                             }
-                            if (s_cachedSpotCompCount > 0) {
-                                if (s_spotCompetitorPresentSince == 0) s_spotCompetitorPresentSince = now;
-                            } else {
+                            double curAvg = (s_curAnchorSampleCnt > 0) ? ((double)s_curAnchorMonSum / (double)s_curAnchorSampleCnt) : (double)effectiveMonCnt;
+                            double curScore = curAvg * 10.0 + (double)MAX(effectiveMonCnt, s_curAnchorPeakMon) * 2.5 + (s_curAnchorSampleCnt >= 3 ? 2.0 : 0.0);
+                            bool sameAsBest = (s_bestScoutSpot.x == validAnchor.x && s_bestScoutSpot.y == validAnchor.y && s_bestScoutMapIdx == curMapIdx);
+                            if (s_bestScoutSpot.x == 0 || s_bestScoutMapIdx != curMapIdx) {
+                                s_bestScoutSpot = validAnchor;
+                                s_bestScoutMapIdx = curMapIdx;
+                                s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
+                                s_bestScoutScore = curScore;
+                            } else if (sameAsBest) {
+                                s_bestScoutScore = curScore;
+                                if (MAX(effectiveMonCnt, s_curAnchorPeakMon) > s_bestScoutMonCount) {
+                                    s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
+                                }
+                            } else if (s_curAnchorSampleCnt >= 2 && curScore > s_bestScoutScore + 1.5) {
+                                s_bestScoutSpot = validAnchor;
+                                s_bestScoutMapIdx = curMapIdx;
+                                s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
+                                s_bestScoutScore = curScore;
+                                double remSec = MAX(0.0, (s_spotScoutWindowStart + s_spotScoutWindowSec) - now);
+                                ROL_Log(@"[ROLAuto SpotScout] ⭐ Ghi nhận bãi tốt hơn (%d,%d, ~%d quái, 0 người, còn %.0fs chọn bãi)!",
+                                        validAnchor.x, validAnchor.y, s_bestScoutMonCount, remSec);
+                            }
+                        }
+
+                        if (s_spotScoutWindowStart > 0 && (now - s_spotScoutWindowStart >= s_spotScoutWindowSec)) {
+                            s_spotLockedForSession = true;
+                            double curAvgNow = (s_curAnchorSampleCnt > 0) ? ((double)s_curAnchorMonSum / (double)s_curAnchorSampleCnt) : (double)effectiveMonCnt;
+                            double curScoreNow = curAvgNow * 10.0 + (double)MAX(effectiveMonCnt, s_curAnchorPeakMon) * 2.5;
+                            bool bestIsElsewhere = (s_bestScoutSpot.x > 0 && s_bestScoutMapIdx == curMapIdx &&
+                                                    (abs(s_bestScoutSpot.x - validAnchor.x) + abs(s_bestScoutSpot.y - validAnchor.y) > 8));
+                            bool shouldReturnToBest = bestIsElsewhere && s_spotLockReturnAttempted == 0 &&
+                                (s_cachedSpotCompCount > 0 ||
+                                 (s_bestScoutMonCount >= MAX(effectiveMonCnt, s_curAnchorPeakMon) + 1 && s_bestScoutScore > curScoreNow + 4.0));
+                            if (shouldReturnToBest) {
+                                s_spotLockReturnAttempted = 1;
+                                if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
+                                    BatterySaver_Exit();
+                                }
+                                ensureHelperStopped(self);
+                                s_batterySaverAutoEntered = false;
+                                s_farmingStartTime = 0;
                                 s_spotCompetitorPresentSince = 0;
-                            }
-
-                            if (s_cachedSpotCompCount == 0 && validAnchor.x > 0 && (now - s_lastScoutSampleAt >= 4.0)) {
-                                s_lastScoutSampleAt = now;
-                                if (effectiveMonCnt > 0) {
-                                    s_curAnchorSampleCnt++;
-                                    s_curAnchorMonSum += effectiveMonCnt;
-                                    if (effectiveMonCnt > s_curAnchorPeakMon) s_curAnchorPeakMon = effectiveMonCnt;
-                                }
-                                double curAvg = (s_curAnchorSampleCnt > 0) ? ((double)s_curAnchorMonSum / (double)s_curAnchorSampleCnt) : (double)effectiveMonCnt;
-                                double curScore = curAvg * 10.0 + (double)MAX(effectiveMonCnt, s_curAnchorPeakMon) * 2.5 + (s_curAnchorSampleCnt >= 3 ? 2.0 : 0.0);
-                                bool sameAsBest = (s_bestScoutSpot.x == validAnchor.x && s_bestScoutSpot.y == validAnchor.y && s_bestScoutMapIdx == curMapIdx);
-                                if (s_bestScoutSpot.x == 0 || s_bestScoutMapIdx != curMapIdx) {
-                                    s_bestScoutSpot = validAnchor;
-                                    s_bestScoutMapIdx = curMapIdx;
+                                s_pureHelperLastMonSeen = now;
+                                s_pureHelperLastMultiMonSeen = now;
+                                cfg.targetSpot = s_bestScoutSpot;
+                                cfg.recentMarkedSpot = s_bestScoutSpot;
+                                [cfg save];
+                                g_corridorStepIdx = -1;
+                                g_botState = ROLBotStateNavigatingToSpot;
+                                g_statusText = [NSString stringWithFormat:@"🔒 Chốt bãi (%d, %d, ~%d quái)!", s_bestScoutSpot.x, s_bestScoutSpot.y, s_bestScoutMonCount];
+                                ROL_Log(@"[ROLAuto SpotScout] 🔒 Hết %.1f phút chọn bãi -> Quay về chốt bãi đông quái & trống người nhất (%d,%d, ~%d quái) và khóa cố định tới khi về Safezone/Relogin!",
+                                        s_spotScoutWindowSec / 60.0, s_bestScoutSpot.x, s_bestScoutSpot.y, s_bestScoutMonCount);
+                                break;
+                            } else {
+                                s_bestScoutSpot = validAnchor;
+                                s_bestScoutMapIdx = curMapIdx;
+                                if (MAX(effectiveMonCnt, s_curAnchorPeakMon) > s_bestScoutMonCount) {
                                     s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
-                                    s_bestScoutScore = curScore;
-                                } else if (sameAsBest) {
-                                    s_bestScoutScore = curScore;
-                                    if (MAX(effectiveMonCnt, s_curAnchorPeakMon) > s_bestScoutMonCount) {
-                                        s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
-                                    }
-                                } else if (s_curAnchorSampleCnt >= 2 && curScore > s_bestScoutScore + 1.5) {
-                                    s_bestScoutSpot = validAnchor;
-                                    s_bestScoutMapIdx = curMapIdx;
-                                    s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
-                                    s_bestScoutScore = curScore;
-                                    double remSec = MAX(0.0, (s_spotScoutWindowStart + s_spotScoutWindowSec) - now);
-                                    ROL_Log(@"[ROLAuto SpotScout] ⭐ Ghi nhận bãi tốt hơn (%d,%d, ~%d quái, 0 người, còn %.0fs chọn bãi)!",
-                                            validAnchor.x, validAnchor.y, s_bestScoutMonCount, remSec);
                                 }
+                                ROL_Log(@"[ROLAuto SpotScout] 🔒 Hết %.1f phút chọn bãi -> Khóa cố định tại bãi (%d,%d, ~%d quái, 0 người) dùng MU Helper tới khi về Safezone/Relogin!",
+                                        s_spotScoutWindowSec / 60.0, validAnchor.x, validAnchor.y, MAX(0, s_bestScoutMonCount));
                             }
-
-                            if (s_spotScoutWindowStart > 0 && (now - s_spotScoutWindowStart >= s_spotScoutWindowSec)) {
-                                s_spotLockedForSession = true;
-                                double curAvgNow = (s_curAnchorSampleCnt > 0) ? ((double)s_curAnchorMonSum / (double)s_curAnchorSampleCnt) : (double)effectiveMonCnt;
-                                double curScoreNow = curAvgNow * 10.0 + (double)MAX(effectiveMonCnt, s_curAnchorPeakMon) * 2.5;
-                                bool bestIsElsewhere = (s_bestScoutSpot.x > 0 && s_bestScoutMapIdx == curMapIdx &&
-                                                        (abs(s_bestScoutSpot.x - validAnchor.x) + abs(s_bestScoutSpot.y - validAnchor.y) > 8));
-                                bool shouldReturnToBest = bestIsElsewhere && s_spotLockReturnAttempted == 0 &&
-                                    (s_cachedSpotCompCount > 0 ||
-                                     (s_bestScoutMonCount >= MAX(effectiveMonCnt, s_curAnchorPeakMon) + 1 && s_bestScoutScore > curScoreNow + 4.0));
-                                if (shouldReturnToBest) {
-                                    s_spotLockReturnAttempted = 1;
+                        } else {
+                            bool crowdedTooLong = (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= 8.0));
+                            bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= 16.0));
+                            bool sparseTooLong = (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= 38.0));
+                            if (crowdedTooLong || emptyTooLong || sparseTooLong) {
+                                markSpotRelocationCooldown(validAnchor, now + (crowdedTooLong ? 600.0 : 300.0));
+                                int nextMonCnt = 0;
+                                TileCoord nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, true, &nextMonCnt);
+                                if (nextSpot.x == 0 || nextSpot.y == 0) {
+                                    nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, false, &nextMonCnt);
+                                }
+                                if (nextSpot.x > 0 && nextSpot.y > 0) {
                                     if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
                                         BatterySaver_Exit();
                                     }
@@ -38007,206 +33346,33 @@ run_main_fsm:
                                     s_spotCompetitorPresentSince = 0;
                                     s_pureHelperLastMonSeen = now;
                                     s_pureHelperLastMultiMonSeen = now;
-                                    cfg.targetSpot = s_bestScoutSpot;
-                                    cfg.recentMarkedSpot = s_bestScoutSpot;
+                                    cfg.targetSpot = nextSpot;
+                                    cfg.recentMarkedSpot = nextSpot;
                                     [cfg save];
                                     g_corridorStepIdx = -1;
                                     g_botState = ROLBotStateNavigatingToSpot;
-                                    g_statusText = [NSString stringWithFormat:@"🔒 Chốt bãi (%d, %d, ~%d quái)!", s_bestScoutSpot.x, s_bestScoutSpot.y, s_bestScoutMonCount];
-                                    ROL_Log(@"[ROLAuto SpotScout] 🔒 Hết %.1f phút chọn bãi -> Quay về chốt bãi đông quái & trống người nhất (%d,%d, ~%d quái) và khóa cố định tới khi về Safezone/Relogin!",
-                                            s_spotScoutWindowSec / 60.0, s_bestScoutSpot.x, s_bestScoutSpot.y, s_bestScoutMonCount);
+                                    const char *relocReason = crowdedTooLong ? "tránh người" : (emptyTooLong ? "quá 16s hết quái" : "bãi ít quái <2 con");
+                                    g_statusText = [NSString stringWithFormat:@"🧭 Đổi bãi (%s) -> (%d, %d)...",
+                                                    relocReason, nextSpot.x, nextSpot.y];
+                                    ROL_Log(@"[ROLAuto SpotReloc] 🧭 Bãi (%d,%d) %s -> Chuyển sang bãi mới (%d,%d, ~%d quái)!",
+                                            validAnchor.x, validAnchor.y, relocReason,
+                                            nextSpot.x, nextSpot.y, nextMonCnt);
                                     break;
-                                } else {
-                                    s_bestScoutSpot = validAnchor;
-                                    s_bestScoutMapIdx = curMapIdx;
-                                    if (MAX(effectiveMonCnt, s_curAnchorPeakMon) > s_bestScoutMonCount) {
-                                        s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
-                                    }
-                                    ROL_Log(@"[ROLAuto SpotScout] 🔒 Hết %.1f phút chọn bãi -> Khóa cố định tại bãi (%d,%d, ~%d quái, 0 người) dùng MU Helper tới khi về Safezone/Relogin!",
-                                            s_spotScoutWindowSec / 60.0, validAnchor.x, validAnchor.y, MAX(0, s_bestScoutMonCount));
-                                }
-                            } else {
-                                bool crowdedTooLong = (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= 8.0));
-                                bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= 16.0));
-                                bool sparseTooLong = (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= 38.0));
-                                if (crowdedTooLong || emptyTooLong || sparseTooLong) {
-                                    markSpotRelocationCooldown(validAnchor, now + (crowdedTooLong ? 600.0 : 300.0));
-                                    int nextMonCnt = 0;
-                                    TileCoord nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, true, &nextMonCnt);
-                                    if (nextSpot.x == 0 || nextSpot.y == 0) {
-                                        nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, false, &nextMonCnt);
-                                    }
-                                    if (nextSpot.x > 0 && nextSpot.y > 0) {
-                                        if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
-                                            BatterySaver_Exit();
-                                        }
-                                        ensureHelperStopped(self);
-                                        s_batterySaverAutoEntered = false;
-                                        s_farmingStartTime = 0;
-                                        s_spotCompetitorPresentSince = 0;
-                                        s_pureHelperLastMonSeen = now;
-                                        s_pureHelperLastMultiMonSeen = now;
-                                        cfg.targetSpot = nextSpot;
-                                        cfg.recentMarkedSpot = nextSpot;
-                                        [cfg save];
-                                        g_corridorStepIdx = -1;
-                                        g_botState = ROLBotStateNavigatingToSpot;
-                                        const char *relocReason = crowdedTooLong ? "tránh người" : (emptyTooLong ? "quá 16s hết quái" : "bãi ít quái <2 con");
-                                        g_statusText = [NSString stringWithFormat:@"🧭 Đổi bãi (%s) -> (%d, %d)...",
-                                                        relocReason, nextSpot.x, nextSpot.y];
-                                        ROL_Log(@"[ROLAuto SpotReloc] 🧭 Bãi (%d,%d) %s -> Chuyển sang bãi mới (%d,%d, ~%d quái)!",
-                                                validAnchor.x, validAnchor.y, relocReason,
-                                                nextSpot.x, nextSpot.y, nextMonCnt);
-                                        break;
-                                    }
                                 }
                             }
                         }
                     }
-
-                    bool walkingForDrop = false;
-                    // Đối với Farmer Devias 3+: để MU Helper TỰ NHẶT ĐỒ theo cấu hình Helper (không ngắt Helper chạy loot bằng hook)!
-                    if (!isDevias3PlusSpotFarmer && cfg.lootMode != 2 && !(cfg.highLevelGrassAuto && cfg.heroLevel >= 80)) {
-                        ROLDropCandidate bestItem, bestMoney;
-                        initDropCandidate(&bestItem);
-                        initDropCandidate(&bestMoney);
-                        int immPicked = 0;
-                        // Quét 12 ô quanh người: tự động nhặt tức thì mọi Ngọc / Đồ quý / Zen trong tầm tay (2.5-3.0 ô) MÀ KHÔNG TẮT HELPER!
-                        scanGroundDrops(self, cfg.currentCoord, 12.0f, &bestItem, &bestMoney, &immPicked);
-
-                        // Chọn vật phẩm cần chạy tới nhặt theo thứ tự: Ngọc (4) > Đồ quý (3) > +3 Op (2) > Zen > Đồ thường (1)
-                        ROLDropCandidate *farDrop = NULL;
-                        bool itemInBound = (bestItem.key >= 0 &&
-                            hypotf((float)(bestItem.coord.x - validAnchor.x), (float)(bestItem.coord.y - validAnchor.y)) <= maxAllowAnchorDrift);
-                        bool moneyInBound = (bestMoney.key >= 0 &&
-                            hypotf((float)(bestMoney.coord.x - validAnchor.x), (float)(bestMoney.coord.y - validAnchor.y)) <= maxAllowAnchorDrift);
-
-                        if (itemInBound && bestItem.tier >= 2) {
-                            farDrop = &bestItem;
-                        } else if (moneyInBound) {
-                            farDrop = &bestMoney;
-                        } else if (itemInBound) {
-                            farDrop = &bestItem;
-                        }
-
-                        // FIX v176: Xóa hoàn toàn vùng chết 2.2-3.1 ô! Server chỉ chấp nhận nhặt khi <= 2.2 ô:
-                        // Bước thẳng tới <= 2.15 ô để scanGroundDrops nhặt dứt điểm rồi mới bật lại Helper (không chạy qua chạy lại!).
-                        if (farDrop && farDrop->key >= 0 && farDrop->dist > 2.15f) {
-                            if (s_spotLootKey != farDrop->key) {
-                                s_spotLootKey = farDrop->key;
-                                s_spotLootSeenAt = now;
-                                s_spotLootWalkSince = 0;
-                                s_spotLootMinDist = farDrop->dist;
-                            }
-                            // Ưu tiên nhặt đồ là trên hết: phản ứng bước ra nhặt ngay (50-150ms)
-                            double graceDelay = s_cachedInParty
-                                ? ((farDrop->tier >= 2) ? 0.04 : 0.10)
-                                : ((farDrop->tier >= 2) ? 0.06 : 0.14);
-                            if (now - s_spotLootSeenAt >= graceDelay) {
-                                if (s_spotLootWalkSince == 0) {
-                                    s_spotLootWalkSince = now;
-                                    s_spotLootMinDist = farDrop->dist;
-                                } else if (farDrop->dist < s_spotLootMinDist - 0.35f) {
-                                    s_spotLootMinDist = farDrop->dist;
-                                    s_spotLootWalkSince = now;
-                                } else if (now - s_spotLootWalkSince > 4.5) {
-                                    blacklistDropKey(farDrop->key, now + 15.0);
-                                    ROL_Log(@"[ROLAuto Loot] ⚠️ Drop key=%d (%@) kẹt địa hình (>4.5s) -> Bỏ qua 15s, tiếp tục Helper!",
-                                            farDrop->key, farDrop->name ?: @"Item");
-                                    s_spotLootKey = -1;
-                                    s_spotLootWalkSince = 0;
-                                    farDrop = NULL;
-                                }
-
-                                if (farDrop && farDrop->key >= 0) {
-                                    stopHelperOnlyIfActive(self);
-                                    stepTowardsTarget(self, cfg.currentCoord, farDrop->coord);
-                                    walkingForDrop = true;
-                                    static NSTimeInterval s_lastSpotLootLog = 0;
-                                    if (now - s_lastSpotLootLog >= 3.0) {
-                                        s_lastSpotLootLog = now;
-                                        ROL_Log(@"[ROLAuto SpotLoot] 🏃 Bước nhanh nhặt %@ (key=%d, tier=%d, dist=%.1f ô) rồi bật lại Helper ngay!",
-                                                farDrop->name ?: @"Drop", farDrop->key, farDrop->tier, farDrop->dist);
-                                    }
-                                    g_statusText = [NSString stringWithFormat:@"💎 Nhặt nhanh %@ (%.1f ô)...",
-                                                    farDrop->name ?: @"Đồ/Zen", farDrop->dist];
-                                }
-                            }
-                        } else {
-                            // Đã vào tầm <= 2.15 ô: giữ nguyên nhịp nhặt tức thì thêm 0.15s nếu còn trên đất, không reset vội!
-                            s_spotLootKey = -1;
-                            s_spotLootWalkSince = 0;
-                            s_spotLootMinDist = 9999.0f;
-                        }
-                    }
-
-                    if (!walkingForDrop) {
-                        // Tuyệt đối không kéo nhân vật về tâm bãi khi MU Helper đang chủ động bước ra nhặt đồ/Zen (_pendingPickup >= 0)!
-                        int helperPendingPickup = (g_offset_pendingPickup > 0) ? *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) : -1;
-                        bool helperPickingDrop = (isHelperActive(self) && helperPendingPickup >= 0);
-                        float spotRad = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (float)cfg.farmRadius : 6.0f;
-                        double returnWaitSec = (!cfg.isFarmer || isSuperVipAccount(cfg)) ? 8.0 : 10.0;
-                        float returnDriftMin = (!cfg.isFarmer || isSuperVipAccount(cfg)) ? 4.0f : (spotRad + 1.5f);
-                        bool noMonForWait = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= returnWaitSec));
-                        float gentleReturnDist = MAX(spotRad + 6.0f, 14.0f);
-                        if (!helperPickingDrop && ((noMonForWait && distFromAnchor > returnDriftMin) || distFromAnchor > gentleReturnDist)) {
-                            stopHelperOnlyIfActive(self);
-                            stepTowardsTarget(self, cfg.currentCoord, validAnchor);
-                            static NSTimeInterval s_lastPureReturnLog = 0;
-                            if (now - s_lastPureReturnLog >= 2.5) {
-                                s_lastPureReturnLog = now;
-                                ROL_Log(@"[ROLAuto Spot] 🎯 Sau %.0fs không thấy quái (cách bãi %.1f ô) -> Quay lại tọa độ đã đánh dấu (%d, %d)...",
-                                        returnWaitSec, distFromAnchor, validAnchor.x, validAnchor.y);
-                            }
-                            g_statusText = [NSString stringWithFormat:@"🎯 Quay lại tọa độ (%d, %d, cách %.1f ô)...",
-                                            validAnchor.x, validAnchor.y, distFromAnchor];
-                        } else {
-                            configureHelperLootMode(self, false);
-                            ensureHelperRunning(self);
-                            g_statusText = helperPickingDrop
-                                ? [NSString stringWithFormat:@"💎 MU Helper đang bước ra nhặt đồ/Zen (key=%d)...", helperPendingPickup]
-                                : [NSString stringWithFormat:@"🎯 Cắm máy MU Helper đánh liên tục tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
-                        }
-                    }
-                    break;
                 }
 
-                // Chế độ tự đánh thông minh có lọc cấp & né quái cấp cao hơn cho nhân vật < Lv 80 (tắt MU Helper gốc để không tự lao vào quái mạnh!)
-                stopHelperOnlyIfActive(self);
-                static NSTimeInterval s_lastSpotMonSeen = 0;
-                static bool s_wasInSpotCombat = false;
-                static NSTimeInterval s_lastSpotEngagePoll = 0;
-                static int s_spotTrackedKey = -1;
-                static NSTimeInterval s_spotTrackedSince = 0;
-
-                if (s_lastSpotMonSeen == 0) s_lastSpotMonSeen = now;
-                float scanRange = (distFromAnchor > 1.8f) ? 8.0f : MAX((float)cfg.farmRadius + 2.0f, 8.0f);
-                float lootWalkRange = 15.0f;
-                NSString *spotLabel = @"Cắm bãi tự đánh";
-
-                if (tryRunPatrolCombatOrLoot(self, player, cfg, now, scanRange, lootWalkRange, spotLabel,
-                                             &s_lastSpotMonSeen, &s_wasInSpotCombat, &s_lastSpotEngagePoll,
-                                             &s_spotTrackedKey, &s_spotTrackedSince)) {
-                    break;
-                }
-
-                bool noMonFor3s = (s_lastSpotMonSeen > 0 && (now - s_lastSpotMonSeen >= 3.0f));
-                if (distFromAnchor > 1.8f && noMonFor3s) {
-                    stepTowardsTarget(self, cfg.currentCoord, cfg.targetSpot);
-                    runSmartLoot(self, true);
-                    g_statusText = [NSString stringWithFormat:@"🎯 Quay về vị trí bãi (%d, %d)...", cfg.targetSpot.x, cfg.targetSpot.y];
-                } else {
-                    s_lastSpotMonSeen = now;
-                    runSmartLoot(self, false);
-                    g_statusText = [NSString stringWithFormat:@"🎯 Cắm bãi tự đánh tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
-                }
-                break;
+                ensureHelperRunning(self);
+                g_statusText = (cfg.heroLevel > 0 && cfg.heroLevel < 20)
+                    ? @"MU Helper chưa mở khóa (cần cấp 20)."
+                    : [NSString stringWithFormat:@"MU Helper tại bãi (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
             } else if (cfg.combatMode == 1) {
                 // ==============================================================================
                 // CHẾ ĐỘ 1: TUẦN TRA & CHIẾN ĐẤU TRONG BÁN KÍNH QUANH BÃI (3, 6, 9, 12 Ô)
                 // ==============================================================================
                 int radius = (cfg.farmRadius > 0) ? (int)cfg.farmRadius : 6;
-                configureHelperLootMode(self, true);
 
                 float dxCenter = (float)(cfg.currentCoord.x - cfg.targetSpot.x);
                 float dyCenter = (float)(cfg.currentCoord.y - cfg.targetSpot.y);
@@ -38220,27 +33386,14 @@ run_main_fsm:
                     break;
                 }
 
-                static NSTimeInterval s_lastRadiusMonsterSeen = 0;
-                static bool s_wasInRadiusCombat = false;
-                static NSTimeInterval s_lastRadiusEngagePoll = 0;
-                static int s_radiusTrackedKey = -1;
-                static NSTimeInterval s_radiusTrackedSince = 0;
-
-                float scanRange = MAX((float)radius + 4.0f, isHeroUsingBow(self) ? 14.5f : 12.0f);
-                float lootWalkRange = 15.0f;
-                NSString *radLabel = [NSString stringWithFormat:@"Diệt quái bán kính %d ô", radius];
-
-                if (tryRunPatrolCombatOrLoot(self, player, cfg, now, scanRange, lootWalkRange, radLabel,
-                                             &s_lastRadiusMonsterSeen, &s_wasInRadiusCombat, &s_lastRadiusEngagePoll,
-                                             &s_radiusTrackedKey, &s_radiusTrackedSince)) {
+                if (runNativeHelperAtPatrolSpot(self, player)) {
+                    g_statusText = @"MU Helper đang đánh hoặc nhặt đồ.";
                     break;
                 }
 
                 if (distFromCenter > (float)radius + 1.2f) {
-                    if (now - s_lastRadiusMonsterSeen > 2.0) {
-                        stepTowardsTarget(self, cfg.currentCoord, cfg.targetSpot);
-                        g_statusText = [NSString stringWithFormat:@"Đã dọn xong bãi! Đang lùi về tâm bãi (%.1f > %d ô)...", distFromCenter, radius];
-                    }
+                    stepTowardsTarget(self, cfg.currentCoord, cfg.targetSpot);
+                    g_statusText = [NSString stringWithFormat:@"Đang lùi về tâm bãi (%.1f > %d ô)...", distFromCenter, radius];
                 } else {
                     static TileCoord s_radiusRandomTgt = { 0, 0 };
                     static float s_lastRadiusAngleRad = 0.0f;
@@ -38280,7 +33433,6 @@ run_main_fsm:
                         s_radiusRandomTgt = pickRandomRadiusPoint();
                     }
                     stepTowardsTarget(self, cfg.currentCoord, s_radiusRandomTgt);
-                    runSmartLoot(self, true);
                     g_statusText = [NSString stringWithFormat:@"🔄 Dạo săn bán kính %d ô (%d, %d)...",
                                     radius, s_radiusRandomTgt.x, s_radiusRandomTgt.y];
                 }
@@ -38291,12 +33443,10 @@ run_main_fsm:
                 // - RANDOM TỌA ĐỘ TRONG KHU VỰC BÃI (±3-5 Ô) VÀ DI CHUYỂN RỘNG XUNG QUANH
                 // - THỜI GIAN QUAN SÁT TỰ NHIÊN (1.0s - 3.2s)
                 // ==============================================================================
-                configureHelperLootMode(self, true);
 
                 int numWps = (int)cfg.customPatrolWaypoints.count;
                 if (numWps == 0) {
                     ensureHelperRunning(self);
-                    runSmartLoot(self, false);
                     g_statusText = @"⚠️ Chưa có trạm tuần tra! Bấm '➕ THÊM ĐIỂM' trong tab TUẦN TRA";
                     break;
                 }
@@ -38380,20 +33530,11 @@ run_main_fsm:
                             s_patrolStationIdx + 1, numWps, s_humanActiveTarget.x, s_humanActiveTarget.y);
                 }
 
-                static int s_patrolTrackedKey = -1;
-                static NSTimeInterval s_patrolTrackedSince = 0;
-                NSString *patrolLabel = [NSString stringWithFormat:@"Tuần tra săn quái: Trạm [%d/%d]", s_patrolStationIdx + 1, numWps];
-
                 bool isLowLvlLorDkSweep = (curMapSweep == 0 && !isHeroUsingBow(self) && cfg.heroLevel > 0 && cfg.heroLevel < 25);
                 bool cruisingForward = (isFastMazeSweep && now < s_mazeForwardCruiseUntil);
-                // Với DK cận chiến cấp thấp ở Lorencia: giữ tầm quét gọn 10.2 ô để đánh gọn cụm quái trước mặt và lướt liên tục, không chạy ngược xa!
-                float patrolScanRange = cruisingForward ? 4.2f : (isFastMazeSweep ? (isHeroUsingBow(self) ? 11.5f : 9.5f) : (isHeroUsingBow(self) ? 16.0f : (isLowLvlLorDkSweep ? 10.2f : 12.0f)));
-                float patrolLootRange = cruisingForward ? 6.5f : (isFastMazeSweep ? 10.5f : (isLowLvlLorDkSweep ? 11.0f : MAX(patrolScanRange, 13.0f)));
-                bool inCombatOrLoot = tryRunPatrolCombatOrLoot(self, player, cfg, now, patrolScanRange, patrolLootRange, patrolLabel,
-                                                             &s_lastPatrolMonsterSeen, &s_wasInPatrolCombat, &s_lastPatrolEngagePoll,
-                                                             &s_patrolTrackedKey, &s_patrolTrackedSince);
-                if (inCombatOrLoot) {
+                if (!cruisingForward && runNativeHelperAtPatrolSpot(self, player)) {
                     s_humanProgressTime = now;
+                    g_statusText = [NSString stringWithFormat:@"MU Helper tại trạm [%d/%d]", s_patrolStationIdx + 1, numWps];
                     break;
                 }
 
@@ -43234,9 +38375,6 @@ static BOOL setup_game_hooks() {
     const MethodInfo *mArmLock = p_il2cpp_class_get_method_from_name(bootstrapClass, "ArmMonsterLock", 2);
     if (mArmLock) {
         GameBootstrap_ArmMonsterLock = (void (*)(void *, int, UnityVector3))(*(void **)mArmLock);
-        if (GameBootstrap_ArmMonsterLock && !orig_GameBootstrap_ArmMonsterLock) {
-            ROL_SafeHook((void *)GameBootstrap_ArmMonsterLock, (void *)hook_GameBootstrap_ArmMonsterLock, (void **)&orig_GameBootstrap_ArmMonsterLock, "GameBootstrap.ArmMonsterLock");
-        }
         ROL_Log(@"[ROLAuto] Resolved & Hooked GameBootstrap.ArmMonsterLock: %p", GameBootstrap_ArmMonsterLock);
     }
     const MethodInfo *mEngage = p_il2cpp_class_get_method_from_name(bootstrapClass, "EngageNearestMonster", 0);
@@ -43245,19 +38383,6 @@ static BOOL setup_game_hooks() {
     }
     
     // Resolve AutoGetItem Method
-    const MethodInfo *mAutoLoot = p_il2cpp_class_get_method_from_name(bootstrapClass, "AutoGetItem", 0);
-    if (mAutoLoot) {
-        GameBootstrap_AutoGetItem = (void (*)(void *))(*(void **)mAutoLoot);
-    }
-    const MethodInfo *mSendPickup = p_il2cpp_class_get_method_from_name(bootstrapClass, "SendPickup", 1);
-    if (mSendPickup) {
-        GameBootstrap_SendPickup = (bool (*)(void *, int))(*(void **)mSendPickup);
-        if (GameBootstrap_SendPickup && !orig_GameBootstrap_SendPickup) {
-            ROL_SafeHook((void *)GameBootstrap_SendPickup, (void *)hook_GameBootstrap_SendPickup, (void **)&orig_GameBootstrap_SendPickup, "GameBootstrap.SendPickup");
-        }
-        ROL_Log(@"[ROLAuto] Resolved & Hooked GameBootstrap.SendPickup: %p", GameBootstrap_SendPickup);
-    }
-    
     // Resolve HaltWalkOnTile Method
     const MethodInfo *mHaltWalk = p_il2cpp_class_get_method_from_name(bootstrapClass, "HaltWalkOnTile", 0);
     if (mHaltWalk) {
@@ -43451,50 +38576,19 @@ static BOOL setup_game_hooks() {
         ROL_Log(@"[ROLAuto] Resolved GameBootstrap.MapName (static): %p", GameBootstrap_MapName);
     }
     
-    const MethodInfo *mHlpLoot = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperTryLoot", 0);
-    if (mHlpLoot) {
-        GameBootstrap_HelperTryLoot = (void (*)(void *))(*(void **)mHlpLoot);
-        ROL_Log(@"[ROLAuto] Resolved GameBootstrap.HelperTryLoot: %p", GameBootstrap_HelperTryLoot);
-    }
-    
-    const MethodInfo *mHlpDropFilter = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperDropPassesFilter", 1);
-    if (mHlpDropFilter) {
-        GameBootstrap_HelperDropPassesFilter = (bool (*)(void *, void *))(*(void **)mHlpDropFilter);
-        if (GameBootstrap_HelperDropPassesFilter && !orig_GameBootstrap_HelperDropPassesFilter) {
-            ROL_SafeHook((void *)GameBootstrap_HelperDropPassesFilter, (void *)hook_GameBootstrap_HelperDropPassesFilter, (void **)&orig_GameBootstrap_HelperDropPassesFilter, "GameBootstrap.HelperDropPassesFilter");
-        }
-    }
-    
-    const MethodInfo *mRetAnchor = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperReturnToAnchor", 0);
-    if (mRetAnchor) {
-        GameBootstrap_HelperReturnToAnchor = (void (*)(void *))(*(void **)mRetAnchor);
-        if (GameBootstrap_HelperReturnToAnchor && !orig_GameBootstrap_HelperReturnToAnchor) {
-            ROL_SafeHook((void *)GameBootstrap_HelperReturnToAnchor, (void *)hook_GameBootstrap_HelperReturnToAnchor, (void **)&orig_GameBootstrap_HelperReturnToAnchor, "GameBootstrap.HelperReturnToAnchor");
-        }
-    }
-    
-    const MethodInfo *mHlpWantsDrop = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperWantsDrop", 1);
-    if (mHlpWantsDrop) {
-        GameBootstrap_HelperWantsDrop = (bool (*)(void *, int))(*(void **)mHlpWantsDrop);
-        if (GameBootstrap_HelperWantsDrop && !orig_GameBootstrap_HelperWantsDrop) {
-            ROL_SafeHook((void *)GameBootstrap_HelperWantsDrop, (void *)hook_GameBootstrap_HelperWantsDrop, (void **)&orig_GameBootstrap_HelperWantsDrop, "GameBootstrap.HelperWantsDrop");
-        }
-        ROL_Log(@"[ROLAuto] Resolved & Hooked GameBootstrap.HelperWantsDrop: %p", GameBootstrap_HelperWantsDrop);
-    }
-    
-    const MethodInfo *mHlpBuffs = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperUpkeepBuffs", 0);
-    if (mHlpBuffs) {
-        GameBootstrap_HelperUpkeepBuffs = (bool (*)(void *))(*(void **)mHlpBuffs);
-        if (GameBootstrap_HelperUpkeepBuffs && !orig_GameBootstrap_HelperUpkeepBuffs) {
-            ROL_SafeHook((void *)GameBootstrap_HelperUpkeepBuffs, (void *)hook_GameBootstrap_HelperUpkeepBuffs, (void **)&orig_GameBootstrap_HelperUpkeepBuffs, "GameBootstrap.HelperUpkeepBuffs");
-        }
-        ROL_Log(@"[ROLAuto] Resolved & Hooked GameBootstrap.HelperUpkeepBuffs: %p", GameBootstrap_HelperUpkeepBuffs);
-    }
-    
     const MethodInfo *mStopWalk = p_il2cpp_class_get_method_from_name(bootstrapClass, "StopWalkForCast", 0);
     if (mStopWalk) {
         GameBootstrap_StopWalkForCast = (void (*)(void *))(*(void **)mStopWalk);
         ROL_Log(@"[ROLAuto] Resolved GameBootstrap.StopWalkForCast: %p", GameBootstrap_StopWalkForCast);
+    }
+
+    const MethodInfo *mRetAnchor = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperReturnToAnchor", 0);
+    if (mRetAnchor && !orig_GameBootstrap_HelperReturnToAnchor) {
+        GameBootstrap_HelperReturnToAnchor = (void (*)(void *))(*(void **)mRetAnchor);
+        if (GameBootstrap_HelperReturnToAnchor) {
+            ROL_SafeHook((void *)GameBootstrap_HelperReturnToAnchor, (void *)hook_GameBootstrap_HelperReturnToAnchor,
+                         (void **)&orig_GameBootstrap_HelperReturnToAnchor, "GameBootstrap.HelperReturnToAnchor");
+        }
     }
     
     const MethodInfo *mHlpMonNear = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperMonstersNear", 0);
@@ -43524,9 +38618,6 @@ static BOOL setup_game_hooks() {
     const MethodInfo *mHlpEngage = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperEngage", 1);
     if (mHlpEngage) {
         GameBootstrap_HelperEngage = (void (*)(void *, int))(*(void **)mHlpEngage);
-        if (GameBootstrap_HelperEngage && !orig_GameBootstrap_HelperEngage) {
-            ROL_SafeHook((void *)GameBootstrap_HelperEngage, (void *)hook_GameBootstrap_HelperEngage, (void **)&orig_GameBootstrap_HelperEngage, "GameBootstrap.HelperEngage");
-        }
         ROL_Log(@"[ROLAuto] Resolved & Hooked GameBootstrap.HelperEngage: %p", GameBootstrap_HelperEngage);
     }
     
@@ -43642,10 +38733,6 @@ static BOOL setup_game_hooks() {
         if (strcmp(mName, "MapName") == 0 && !GameBootstrap_MapName) {
             GameBootstrap_MapName = (void* (*)(int))(*(void **)bInfo);
             ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.MapName (static): %p", GameBootstrap_MapName);
-        }
-        if (strcmp(mName, "HelperTryLoot") == 0 && !GameBootstrap_HelperTryLoot) {
-            GameBootstrap_HelperTryLoot = (void (*)(void *))(*(void **)bInfo);
-            ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.HelperTryLoot: %p", GameBootstrap_HelperTryLoot);
         }
         if (strcmp(mName, "ArmMonsterLock") == 0 && !GameBootstrap_ArmMonsterLock) {
             GameBootstrap_ArmMonsterLock = (void (*)(void *, int, UnityVector3))(*(void **)bInfo);
@@ -44257,15 +39344,6 @@ static BOOL setup_game_hooks() {
             ROL_Log(@"[ROLAuto] Resolved MuLoginClient.SendItemMove: %p", MuLoginClient_SendItemMove);
         }
 
-        const MethodInfo *mSendItemGet = p_il2cpp_class_get_method_from_name(loginClass, "SendItemGet", 1);
-        if (mSendItemGet) {
-            MuLoginClient_SendItemGet = (void (*)(void *, int))(*(void **)mSendItemGet);
-            if (MuLoginClient_SendItemGet && !orig_MuLoginClient_SendItemGet) {
-                ROL_SafeHook((void *)MuLoginClient_SendItemGet, (void *)hook_MuLoginClient_SendItemGet, (void **)&orig_MuLoginClient_SendItemGet, "MuLoginClient.SendItemGet");
-            }
-            ROL_Log(@"[ROLAuto] Resolved & Hooked MuLoginClient.SendItemGet: %p", MuLoginClient_SendItemGet);
-        }
-
         const MethodInfo *mGetGold = p_il2cpp_class_get_method_from_name(loginClass, "get_Gold", 0);
         if (mGetGold) MuLoginClient_get_Gold = (int (*)(void *))(*(void **)mGetGold);
 
@@ -44324,13 +39402,6 @@ static BOOL setup_game_hooks() {
             if (mName && strcmp(mName, "SendItemMove") == 0 && !MuLoginClient_SendItemMove) {
                 MuLoginClient_SendItemMove = (void (*)(void *, int, int))(*(void **)mInfo);
                 ROL_Log(@"[ROLAuto] Fallback resolved MuLoginClient.SendItemMove: %p", MuLoginClient_SendItemMove);
-            }
-            if (mName && strcmp(mName, "SendItemGet") == 0 && !MuLoginClient_SendItemGet) {
-                MuLoginClient_SendItemGet = (void (*)(void *, int))(*(void **)mInfo);
-                if (MuLoginClient_SendItemGet && !orig_MuLoginClient_SendItemGet) {
-                    ROL_SafeHook((void *)MuLoginClient_SendItemGet, (void *)hook_MuLoginClient_SendItemGet, (void **)&orig_MuLoginClient_SendItemGet, "MuLoginClient.SendItemGet (fb)");
-                }
-                ROL_Log(@"[ROLAuto] Fallback resolved & Hooked MuLoginClient.SendItemGet: %p", MuLoginClient_SendItemGet);
             }
             if (mName && strcmp(mName, "SendPosition") == 0 && !MuLoginClient_SendPosition) {
                 MuLoginClient_SendPosition = (void (*)(void *, int, int))(*(void **)mInfo);
@@ -44662,10 +39733,7 @@ static BOOL setup_game_hooks() {
         if (mSendAttack) {
             MuLoginClient_SendAttack = (void (*)(void *, int, int, int))(*(void **)mSendAttack);
             s_sendAttackParamCount = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(mSendAttack) : 2;
-            if (MuLoginClient_SendAttack && !orig_MuLoginClient_SendAttack) {
-                ROL_SafeHook((void *)MuLoginClient_SendAttack, (void *)hook_MuLoginClient_SendAttack, (void **)&orig_MuLoginClient_SendAttack, "MuLoginClient.SendAttack");
-            }
-            ROL_Log(@"[ROLAuto] Resolved & Hooked MuLoginClient.SendAttack: %p (params: %u)", MuLoginClient_SendAttack, s_sendAttackParamCount);
+            ROL_Log(@"[ROLAuto] Resolved native MuLoginClient.SendAttack: %p", MuLoginClient_SendAttack);
             logMethodDetails("MuLoginClient", mSendAttack);
         }
 
@@ -44682,10 +39750,7 @@ static BOOL setup_game_hooks() {
         if (mSendSkill) {
             MuLoginClient_SendSkill = (void (*)(void *, int, int, int))(*(void **)mSendSkill);
             s_sendSkillParamCount = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(mSendSkill) : 2;
-            if (MuLoginClient_SendSkill && !orig_MuLoginClient_SendSkill) {
-                ROL_SafeHook((void *)MuLoginClient_SendSkill, (void *)hook_MuLoginClient_SendSkill, (void **)&orig_MuLoginClient_SendSkill, "MuLoginClient.SendSkill");
-            }
-            ROL_Log(@"[ROLAuto] Resolved & Hooked MuLoginClient.SendSkill: %p (params: %u)", MuLoginClient_SendSkill, s_sendSkillParamCount);
+            ROL_Log(@"[ROLAuto] Resolved native MuLoginClient.SendSkill: %p", MuLoginClient_SendSkill);
             logMethodDetails("MuLoginClient", mSendSkill);
         }
 
@@ -45653,10 +40718,6 @@ static BOOL setup_game_hooks() {
                 ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendCashShopGift, (void **)&orig_MuLoginClient_SendCashShopGift, "MuLoginClient.SendCashShopGift");
             } else if (strcmp(mn, "SendOptionData") == 0 && pc <= 2 && !orig_MuLoginClient_SendOptionData) {
                 ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendOptionData, (void **)&orig_MuLoginClient_SendOptionData, "MuLoginClient.SendOptionData");
-            } else if (strcmp(mn, "SendDurationSkill") == 0 && !orig_MuLoginClient_SendDurationSkill) {
-                ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendDurationSkill, (void **)&orig_MuLoginClient_SendDurationSkill, "MuLoginClient.SendDurationSkill");
-            } else if (strcmp(mn, "SendMultiAttack") == 0 && !orig_MuLoginClient_SendMultiAttack) {
-                ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendMultiAttack, (void **)&orig_MuLoginClient_SendMultiAttack, "MuLoginClient.SendMultiAttack");
             } else if (strcmp(mn, "SendAction") == 0 && !orig_MuLoginClient_SendAction) {
                 ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendAction, (void **)&orig_MuLoginClient_SendAction, "MuLoginClient.SendAction");
             } else if (strcmp(mn, "SendBuy") == 0 && !orig_MuLoginClient_SendBuy) {

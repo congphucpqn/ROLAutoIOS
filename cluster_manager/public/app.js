@@ -894,13 +894,6 @@ function openSingleDeviceConfig(ip) {
         const d = dev.data;
         if (d.combat_mode !== undefined) document.getElementById('cfgCombatMode').value = String(d.combat_mode);
         if (d.farm_radius !== undefined) document.getElementById('cfgFarmRadius').value = String(d.farm_radius);
-        if (d.attack_range !== undefined) {
-          const ar = parseFloat(d.attack_range);
-          if (ar >= 4.8) document.getElementById('cfgAttackRange').value = '5.0';
-          else if (ar >= 4.0) document.getElementById('cfgAttackRange').value = '4.2';
-          else if (ar >= 3.0) document.getElementById('cfgAttackRange').value = '3.5';
-          else document.getElementById('cfgAttackRange').value = '0';
-        }
         if (d.stats) {
           document.getElementById('cfgAutoStats').checked = !!d.stats.auto_add_enabled;
           if (d.stats.selected_stat_type !== undefined) document.getElementById('cfgStatType').value = String(d.stats.selected_stat_type);
@@ -958,16 +951,8 @@ async function saveAndApplyConfig() {
   const config = {
     combat_mode: document.getElementById('cfgCombatMode').value,
     farm_radius: document.getElementById('cfgFarmRadius').value,
-    attack_range: document.getElementById('cfgAttackRange').value,
     auto_add_stats: document.getElementById('cfgAutoStats').checked ? '1' : '0',
     stat_type: document.getElementById('cfgStatType').value,
-    loot_jewels: document.getElementById('cfgLootJewels').checked ? '1' : '0',
-    loot_excellent: document.getElementById('cfgLootExc').checked ? '1' : '0',
-    loot_ancient: document.getElementById('cfgLootAnc').checked ? '1' : '0',
-    loot_zen: document.getElementById('cfgLootZen').checked ? '1' : '0',
-    loot_quest: document.getElementById('cfgLootQuest').checked ? '1' : '0',
-    loot_level3_luck_opt: document.getElementById('cfgLootLuckOpt').checked ? '1' : '0',
-    nav_kill_hostile: document.getElementById('cfgNavKillHostile').checked ? '1' : '0',
     party_elf_buff: document.getElementById('cfgPartyElfBuff').checked ? '1' : '0',
     is_farmer: document.getElementById('cfgIsFarmer') && document.getElementById('cfgIsFarmer').checked ? '1' : '0',
     party_members: document.getElementById('cfgPartyMembers').value.trim(),

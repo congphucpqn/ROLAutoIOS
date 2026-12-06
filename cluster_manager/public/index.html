@@ -198,23 +198,14 @@
       <div class="modal-body">
         <input type="hidden" id="configTargetIps">
         
-        <!-- Chế độ chiến đấu -->
+        <!-- Chế độ di chuyển khi farm -->
         <div class="form-row">
           <div class="form-group col-6">
-            <label>Chế Độ Chiến Đấu:</label>
+            <label>Chế độ di chuyển khi farm</label>
             <select id="cfgCombatMode" class="form-select">
               <option value="0">Cắm bãi tại chỗ (Helper Auto)</option>
               <option value="1">Tuần tra bán kính (Patrol quanh bãi)</option>
               <option value="2">Tuần tra đa điểm (Waypoints)</option>
-            </select>
-          </div>
-          <div class="form-group col-6">
-            <label>Tầm Bắn / Đánh Hiệu Quả:</label>
-            <select id="cfgAttackRange" class="form-select">
-              <option value="0">Auto theo Class (Elf 4.2, DW 4.5, DK 2.2)</option>
-              <option value="3.5">Ngắn (3.5 ô - Tiếp cận sát)</option>
-              <option value="4.2">Chuẩn Cung Elf (4.2 ô - Tránh hụt tên)</option>
-              <option value="5.0">Tối đa (5.0 ô)</option>
             </select>
           </div>
         </div>
@@ -244,26 +235,16 @@
           </div>
         </div>
 
-        <!-- Bộ lọc nhặt đồ -->
         <div class="form-group">
-          <label>Bộ Lọc Nhặt Đồ (Loot Filter):</label>
-          <div class="loot-filter-grid">
-            <label><input type="checkbox" id="cfgLootJewels" checked> 💎 Ngọc & Lông Vũ</label>
-            <label><input type="checkbox" id="cfgLootExc" checked> ✨ Đồ Hoàn Hảo (Exc)</label>
-            <label><input type="checkbox" id="cfgLootAnc" checked> 🏛️ Đồ Thần (Ancient)</label>
-            <label><input type="checkbox" id="cfgLootZen" checked> 💰 Tiền Zen</label>
-            <label><input type="checkbox" id="cfgLootQuest" checked> 📜 Đồ Nhiệm Vụ</label>
-            <label><input type="checkbox" id="cfgLootLuckOpt" checked> 🛡️ Đồ +3 Luck Opt</label>
-          </div>
+          <p>MU Helper trong game phụ trách đánh và nhặt đồ. Chọn đồ cần nhặt trong cài đặt MU Helper trên iPhone.</p>
         </div>
 
         <!-- Tự vệ & Party -->
         <div class="form-group">
           <label>Bảo Vệ & Đồng Đội:</label>
           <div class="loot-filter-grid">
-            <label><input type="checkbox" id="cfgNavKillHostile" checked> ⚔️ Diệt quái cản đường khi ra bãi</label>
             <label><input type="checkbox" id="cfgPartyElfBuff"> 🧚 Elf Tự Buff cho Party (Mặc định TẮT)</label>
-            <label><input type="checkbox" id="cfgIsFarmer" checked> 🌾 Chế độ Farmer (Auto chọn Sv Free & tự nghỉ; tắt = 1 Sv cố định)</label>
+            <label><input type="checkbox" id="cfgIsFarmer" checked> 🌾 Farmer (tự chọn server, nghỉ định kỳ và đặt kỹ năng chính của MU Helper)</label>
           </div>
         </div>
 
