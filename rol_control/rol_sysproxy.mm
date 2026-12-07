@@ -1214,8 +1214,7 @@ static void clearSystemRamNow() {
     static const char *kKillList[] = {
         "MobileSafari", "AppStore", "Weather", "Maps", "Mail", "MobileNotes",
         "Reminders", "MobileSMS", "Stocks", "News", "Podcasts", "Music",
-        "TV", "Photos", "Camera", "Preferences", "Sileo", "Dopamine",
-        "TrollStore", "TrollInstallerX", "Spotlight",
+        "TV", "Photos", "Camera", "Spotlight",
         "weatherd", "healthappd", "healthd", "parsecd", "searchd",
         "assistantd", "suggestd", "duetexpertd", "destinationd", "mapspushd",
         "ndoagent", "OTACrashCopier", "wifianalyticsd", "amsengagementd",
@@ -1377,7 +1376,6 @@ int main(int argc, char *argv[]) {
         NSLog(@"[rol_sysproxy] Starting daemon...");
         ensureSharedTmpFilesReady();
         reconcileNow(true);
-        optimizeDeviceForSmoothGaming(true);
 
         time_t lastMtimeTmp = 0, lastMtimePref = 0, lastMtimeContainer = 0, lastMtimeSig = 0, lastMtimeDim = 0, lastMtimeDimPref = 0;
         bool lastInGameState = isGameLoggedInNow(&lastMtimeSig);

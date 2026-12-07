@@ -2,11 +2,7 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 SDK="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || ls -d /Users/chungtv/theos/sdks/iPhoneOS*.sdk | sort -V | tail -n 1)"
-LDID="$(which ldid 2>/dev/null || echo /Users/chungtv/theos/toolchain/linux/iphone/bin/ldid)"
-if [ ! -x "$LDID" ]; then LDID="/opt/homebrew/bin/ldid"; fi
-
 echo "Using SDK: $SDK"
-echo "Using LDID: $LDID"
 
 mkdir -p "$DIR/build/ROLControl.app"
 
@@ -66,7 +62,9 @@ clang++ -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 \
   -framework Foundation -framework SystemConfiguration \
   "$DIR/rol_sysproxy.mm" -o "$DIR/build/rol_sysproxy"
 
-"$LDID" -S"$DIR/entitlements_daemon.plist" "$DIR/build/rol_sysproxy"
+# iOS 15 requires DER entitlements for the privileged app and daemon.
+/usr/bin/codesign --force --sign - --entitlements "$DIR/entitlements_daemon.plist" \
+  --generate-entitlement-der "$DIR/build/rol_sysproxy"
 
 # 3. Build ROLControl.app (external GUI app)
 clang++ -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 \
@@ -75,7 +73,8 @@ clang++ -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 \
   "$DIR/ROLControlApp.mm" -o "$DIR/build/ROLControl.app/ROLControl"
 
 cp "$DIR/Info.plist" "$DIR/build/ROLControl.app/Info.plist"
-"$LDID" -S"$DIR/entitlements_app.plist" "$DIR/build/ROLControl.app/ROLControl"
+/usr/bin/codesign --force --sign - --entitlements "$DIR/entitlements_app.plist" \
+  --generate-entitlement-der "$DIR/build/ROLControl.app/ROLControl"
 
 echo "✅ Built rol_sysproxy and ROLControl.app successfully!"
 ls -lh "$DIR/build/rol_sysproxy" "$DIR/build/ROLControl.app/ROLControl"

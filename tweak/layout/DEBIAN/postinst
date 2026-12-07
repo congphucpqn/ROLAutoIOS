@@ -13,7 +13,7 @@ for SF in /private/var/tmp/rol_in_game /private/var/tmp/rol_heartbeat /private/v
     chmod 0666 "$SF" 2>/dev/null || true
 done
 
-# Đăng ký / làm mới biểu tượng app 'ROL Proxy' (ROLControl.app) ngoài màn hình chính
+# Đăng ký / làm mới biểu tượng app ROLAutoIOS ngoài màn hình chính
 if [ -x /var/jb/usr/bin/uicache ]; then
     /var/jb/usr/bin/uicache -p /var/jb/Applications/ROLControl.app >/dev/null 2>&1 || true
 elif [ -x /usr/bin/uicache ]; then
@@ -27,7 +27,6 @@ killall -9 ROLControl 2>/dev/null || true
 launchctl bootout system/com.blue.rolsysproxy 2>/dev/null || launchctl unload /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist 2>/dev/null || true
 killall -9 rol_sysproxy 2>/dev/null || true
 launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist 2>/dev/null || launchctl load -w /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist 2>/dev/null || true
-/var/jb/usr/bin/rol_sysproxy --optimize-device >/dev/null 2>&1 || true
 
 # Nạp lại LaunchDaemon rol_watchdog (Tự mở lại game & chống ban 15-20 phút)
 launchctl bootout system/com.blue.rolwatchdog 2>/dev/null || launchctl unload /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || true
