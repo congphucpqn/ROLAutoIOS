@@ -1257,9 +1257,13 @@ static int getDkBuildStat(void *login, ROLSettings *cfg) {
         return inventory.str < target.str ? 0 : 1;
     }
 
-    // Priority 3: After gear / Crystal Sword requirements are satisfied, prioritize STR (damage) and AGI (defense & attack speed).
-    // Never add VIT or ENE.
-    return (inventory.str >= inventory.agi * 2) ? 1 : 0;
+    // Priority 3: Sau khi đã đáp ứng đủ mốc cuối (Crystal Sword + trang bị mục tiêu),
+    // cộng toàn bộ điểm còn lại vào chỉ số người dùng đã tick chọn (STR/AGI/VIT/ENE/CMD).
+    int chosenStat = cfg ? (int)cfg.selectedStatType : 0;
+    if (chosenStat >= 0 && chosenStat <= 4) {
+        return chosenStat;
+    }
+    return 0;
 }
 
 static int countDkBuildBagItem(const DkInventory &inventory, int type) {
