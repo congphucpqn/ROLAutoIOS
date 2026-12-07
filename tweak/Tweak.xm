@@ -1549,22 +1549,45 @@ static void savePersistentAutoRelogin(BOOL enabled) {
     }
 }
 
-static BOOL loadPersistentBotRunning() {
-    NSError *err = nil;
-    NSString *content = [NSString stringWithContentsOfFile:@"/private/var/tmp/rol_bot_running.conf" encoding:NSUTF8StringEncoding error:&err];
-    if (content && content.length > 0) {
-        NSString *trimmed = [content stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([trimmed isEqualToString:@"1"] || [trimmed isEqualToString:@"true"]) return YES;
-        if ([trimmed isEqualToString:@"0"] || [trimmed isEqualToString:@"false"]) return NO;
-    }
-    content = [NSString stringWithContentsOfFile:@"/var/mobile/Library/Preferences/rol_bot_running.conf" encoding:NSUTF8StringEncoding error:&err];
-    if (content && content.length > 0) {
-        NSString *trimmed = [content stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([trimmed isEqualToString:@"1"] || [trimmed isEqualToString:@"true"]) return YES;
-        if ([trimmed isEqualToString:@"0"] || [trimmed isEqualToString:@"false"]) return NO;
+static NSString *getPersistentSupplyConfigPath() {
+    return [getContainerDocumentsPath() stringByAppendingPathComponent:@"rol_supply_settings.json"];
+}
+
+static NSString *getPersistentUserPausedPath() {
+    return [getContainerDocumentsPath() stringByAppendingPathComponent:@"rol_user_paused.conf"];
+}
+
+static BOOL loadPersistentUserPausedBot() {
+    NSArray *paths = @[
+        getPersistentUserPausedPath(),
+        @"/private/var/tmp/rol_user_paused.conf",
+        @"/var/mobile/Library/Preferences/rol_user_paused.conf"
+    ];
+    for (NSString *p in paths) {
+        NSString *content = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+        if (content && content.length > 0) {
+            NSString *trimmed = [content stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([trimmed isEqualToString:@"1"] || [trimmed isEqualToString:@"true"]) return YES;
+            if ([trimmed isEqualToString:@"0"] || [trimmed isEqualToString:@"false"]) return NO;
+        }
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    return [defaults objectForKey:@"ROL_BotRunning"] ? [defaults boolForKey:@"ROL_BotRunning"] : NO;
+    return [defaults objectForKey:@"ROL_UserPausedBot"] ? [defaults boolForKey:@"ROL_UserPausedBot"] : NO;
+}
+
+static void savePersistentUserPausedBot(BOOL paused) {
+    NSString *content = paused ? @"1\n" : @"0\n";
+    [content writeToFile:getPersistentUserPausedPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [content writeToFile:@"/private/var/tmp/rol_user_paused.conf" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [content writeToFile:@"/var/mobile/Library/Preferences/rol_user_paused.conf" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setBool:paused forKey:@"ROL_UserPausedBot"];
+    [defaults synchronize];
+}
+
+static BOOL loadPersistentBotRunning() {
+    // Mặc định khi đăng nhập lại vào game là BẬT AUTO LUÔN; chỉ tắt nếu người dùng bấm Tạm dừng ở phần Điều khiển!
+    return !loadPersistentUserPausedBot();
 }
 
 static void savePersistentBotRunning(BOOL running) {
@@ -1622,27 +1645,44 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
 
 - (void)load {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    self.autoResumeOnCrash = [defaults objectForKey:@"ROL_AutoResume"] ? [defaults boolForKey:@"ROL_AutoResume"] : YES;
-    if (self.autoResumeOnCrash) {
-        self.isBotRunning = loadPersistentBotRunning();
-    } else {
-        self.isBotRunning = NO;
-    }
+    // Mặc định đăng nhập lại vào game là tự bật Auto luôn; chỉ dừng khi user bấm Tạm dừng ở phần Điều khiển!
+    BOOL userPaused = loadPersistentUserPausedBot();
+    self.isBotRunning = !userPaused;
+    self.autoResumeOnCrash = !userPaused;
     self.combatMode = [defaults objectForKey:@"ROL_CombatMode"] ? [defaults integerForKey:@"ROL_CombatMode"] : 0;
     self.enableMuHelper = YES;
     self.autoCombat = [defaults objectForKey:@"ROL_AutoCombat"] ? [defaults boolForKey:@"ROL_AutoCombat"] : YES;
     
-    // Mặc định: TẮT hoàn toàn mua Máu & Mana ở nhân vật cấp thấp (< Lv 220) để tiết kiệm tối đa Zen mua trang bị & biến map.
-    // Chỉ giữ mua Máu/Mana nếu người dùng chủ động bật tay ở nhân vật cấp cao (>= Lv 220).
-    BOOL defaultBuyMp = NO;
+    // Đọc cấu hình tiếp tế Máu / Mana / Tên: ưu tiên file JSON bền vững chống mất khi crash game!
     BOOL userExplicitBuyHp = [defaults boolForKey:@"ROL_BuyHpExplicit"];
-    self.buyHp = [defaults boolForKey:@"ROL_BuyHp"];
-    BOOL savedBuyMp = [defaults objectForKey:@"ROL_BuyMp"] ? [defaults boolForKey:@"ROL_BuyMp"] : defaultBuyMp;
-    if (self.heroLevel < 220 && (self.farmerModeEnabled || self.combatMode == 2)) {
-        savedBuyMp = NO;
-    }
-    self.buyMp = savedBuyMp;
+    BOOL userExplicitBuyMp = [defaults boolForKey:@"ROL_BuyMpExplicit"];
+    BOOL userExplicitBuyArrows = [defaults boolForKey:@"ROL_BuyArrowsExplicit"];
+    self.buyHp = [defaults objectForKey:@"ROL_BuyHp"] ? [defaults boolForKey:@"ROL_BuyHp"] : NO;
+    self.buyMp = [defaults objectForKey:@"ROL_BuyMp"] ? [defaults boolForKey:@"ROL_BuyMp"] : NO;
     self.buyArrows = [defaults objectForKey:@"ROL_BuyArrows"] ? [defaults boolForKey:@"ROL_BuyArrows"] : NO;
+
+    NSData *supData = [NSData dataWithContentsOfFile:getPersistentSupplyConfigPath()];
+    if (!supData) supData = [NSData dataWithContentsOfFile:@"/private/var/tmp/rol_supply_settings.json"];
+    NSDictionary *supDict = supData ? [NSJSONSerialization JSONObjectWithData:supData options:0 error:nil] : nil;
+    if ([supDict isKindOfClass:[NSDictionary class]]) {
+        if (supDict[@"buyHp"] != nil) self.buyHp = [supDict[@"buyHp"] boolValue];
+        if (supDict[@"buyMp"] != nil) self.buyMp = [supDict[@"buyMp"] boolValue];
+        if (supDict[@"buyArrows"] != nil) self.buyArrows = [supDict[@"buyArrows"] boolValue];
+        if (supDict[@"userExplicitBuyHp"] != nil) {
+            userExplicitBuyHp = [supDict[@"userExplicitBuyHp"] boolValue];
+            [defaults setBool:userExplicitBuyHp forKey:@"ROL_BuyHpExplicit"];
+        }
+        if (supDict[@"userExplicitBuyMp"] != nil) {
+            userExplicitBuyMp = [supDict[@"userExplicitBuyMp"] boolValue];
+            [defaults setBool:userExplicitBuyMp forKey:@"ROL_BuyMpExplicit"];
+        }
+        if (supDict[@"userExplicitBuyArrows"] != nil) {
+            userExplicitBuyArrows = [supDict[@"userExplicitBuyArrows"] boolValue];
+            [defaults setBool:userExplicitBuyArrows forKey:@"ROL_BuyArrowsExplicit"];
+        }
+    }
+    (void)userExplicitBuyMp;
+    (void)userExplicitBuyArrows;
 
     // Smart Free Server: Ngoại trừ SuperVip, mặc định BẬT cho toàn bộ farmer để random server free (1,4,6,8,10,12,14,16; bỏ sv 2 non-PVP hay full)
     BOOL isSupVip = isSuperVipAccount(self);
@@ -1675,6 +1715,15 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     self.hpType = [defaults objectForKey:@"ROL_HpType"] ? [defaults integerForKey:@"ROL_HpType"] : 1; // Vừa
     self.mpType = [defaults objectForKey:@"ROL_MpType"] ? [defaults integerForKey:@"ROL_MpType"] : 1; // Vừa
     self.arrowType = [defaults objectForKey:@"ROL_ArrowType"] ? [defaults integerForKey:@"ROL_ArrowType"] : 0; // Arrow +3
+    if ([supDict isKindOfClass:[NSDictionary class]]) {
+        if (supDict[@"hpQuantity"] != nil && [supDict[@"hpQuantity"] intValue] > 0) self.hpQuantity = [supDict[@"hpQuantity"] intValue];
+        if (supDict[@"mpQuantity"] != nil && [supDict[@"mpQuantity"] intValue] > 0) self.mpQuantity = [supDict[@"mpQuantity"] intValue];
+        if (supDict[@"arrowQuantity"] != nil && [supDict[@"arrowQuantity"] intValue] > 0) self.arrowQuantity = [supDict[@"arrowQuantity"] intValue];
+        if (supDict[@"hpType"] != nil) self.hpType = [supDict[@"hpType"] integerValue];
+        if (supDict[@"mpType"] != nil) self.mpType = [supDict[@"mpType"] integerValue];
+        if (supDict[@"arrowType"] != nil) self.arrowType = [supDict[@"arrowType"] integerValue];
+        if (supDict[@"supplyNpcMode"] != nil) self.supplyNpcMode = [supDict[@"supplyNpcMode"] integerValue];
+    }
     
     int loadedRadius = (int)[defaults integerForKey:@"ROL_FarmRadius"];
     if (loadedRadius == 3 || loadedRadius == 6 || loadedRadius == 9 || loadedRadius == 12) {
@@ -2236,6 +2285,27 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     [defaults setBool:self.buyArrows forKey:@"ROL_BuyArrows"];
     [defaults setInteger:self.arrowQuantity forKey:@"ROL_ArrowQty"];
     [defaults setInteger:self.arrowType forKey:@"ROL_ArrowType"];
+    // Ghi file JSON bền vững cho toàn bộ cấu hình tiếp tế Máu / Mana / Tên để crash hay thoát game vào lại không bao giờ mất tick!
+    NSDictionary *supSave = @{
+        @"buyHp": @(self.buyHp),
+        @"hpQuantity": @(self.hpQuantity),
+        @"hpType": @(self.hpType),
+        @"buyMp": @(self.buyMp),
+        @"mpQuantity": @(self.mpQuantity),
+        @"mpType": @(self.mpType),
+        @"buyArrows": @(self.buyArrows),
+        @"arrowQuantity": @(self.arrowQuantity),
+        @"arrowType": @(self.arrowType),
+        @"supplyNpcMode": @(self.supplyNpcMode),
+        @"userExplicitBuyHp": @([defaults boolForKey:@"ROL_BuyHpExplicit"]),
+        @"userExplicitBuyMp": @([defaults boolForKey:@"ROL_BuyMpExplicit"]),
+        @"userExplicitBuyArrows": @([defaults boolForKey:@"ROL_BuyArrowsExplicit"])
+    };
+    NSData *supJson = [NSJSONSerialization dataWithJSONObject:supSave options:0 error:nil];
+    if (supJson) {
+        [supJson writeToFile:getPersistentSupplyConfigPath() atomically:YES];
+        [supJson writeToFile:@"/private/var/tmp/rol_supply_settings.json" atomically:YES];
+    }
     [defaults setInteger:self.farmRadius forKey:@"ROL_FarmRadius"];
     [defaults setFloat:self.attackRange forKey:@"ROL_AttackRange"];
     [defaults setBool:self.autoReturnOnDeath forKey:@"ROL_AutoReturn"];
@@ -7014,6 +7084,8 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     bool isDK = isHeroDarkKnightClass(cfg);
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     BOOL userExplicitBuyHp = [defaults boolForKey:@"ROL_BuyHpExplicit"];
+    BOOL userExplicitBuyMp = [defaults boolForKey:@"ROL_BuyMpExplicit"];
+    BOOL userExplicitBuyArrows = [defaults boolForKey:@"ROL_BuyArrowsExplicit"];
     bool defaultDkHpChanged = false;
 
     // Đây là mặc định cho DK chưa chọn tay, kể cả khi chưa bật Farmer.
@@ -7051,6 +7123,7 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     // Elf cấp thấp (<220): tiết kiệm Zen, tắt HP/MP, mua Cung Tên (trần 26 bó để luôn chừa ô trống 2x3/2x4 trong túi 8x8!);
     // Dark Knight: < Lv35 dồn Zen mua 2 thanh Serpent Sword & giáp;
     // từ Lv35 mua 50 bình Máu theo mặc định (kèm 10 bình Mana).
+    // TUYỆT ĐỐI KHÔNG ghi đè các mục người dùng đã chủ động tick chọn tay (userExplicitBuyHp / Mp / Arrows)!
     BOOL targetBuyHp = isDK ? (lvl >= 35) : NO;
     int targetHpQty = isDK ? 50 : 15;
     BOOL targetBuyMp = isDK ? (lvl >= 35) : NO;
@@ -7063,10 +7136,14 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
         if (cfg.buyHp != targetBuyHp) { cfg.buyHp = targetBuyHp; changed = true; }
         if (cfg.hpQuantity != targetHpQty) { cfg.hpQuantity = targetHpQty; changed = true; }
     }
-    if (cfg.buyMp != targetBuyMp) { cfg.buyMp = targetBuyMp; changed = true; }
-    if (cfg.mpQuantity != targetMpQty) { cfg.mpQuantity = targetMpQty; changed = true; }
-    if (cfg.buyArrows != targetBuyArrows) { cfg.buyArrows = targetBuyArrows; changed = true; }
-    if (!isDK && cfg.arrowQuantity != targetArrowQty) { cfg.arrowQuantity = targetArrowQty; changed = true; }
+    if (!userExplicitBuyMp) {
+        if (cfg.buyMp != targetBuyMp) { cfg.buyMp = targetBuyMp; changed = true; }
+        if (cfg.mpQuantity != targetMpQty) { cfg.mpQuantity = targetMpQty; changed = true; }
+    }
+    if (!userExplicitBuyArrows) {
+        if (cfg.buyArrows != targetBuyArrows) { cfg.buyArrows = targetBuyArrows; changed = true; }
+        if (!isDK && cfg.arrowQuantity != targetArrowQty) { cfg.arrowQuantity = targetArrowQty; changed = true; }
+    }
 
     [defaults setInteger:tier forKey:tierPrefKey];
     [defaults synchronize];
@@ -11226,6 +11303,10 @@ static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, 
         invOpt3 = (rawPre[1] & 0x03) + (((rawPre[3] & 0x40) != 0) ? 4 : 0);
         invExc = rawPre[3] & 0x3F;
         invAnc = ((rawPre[4] & 0x0F) != 0);
+    }
+    // TUYỆT ĐỐI KHÔNG TỰ ĐỘNG BÁN ĐỒ +6 TRỞ LÊN (mọi trang bị cat <= 11 có cấp nâng cấp >= +6)!
+    if (cat <= 11 && invLvl >= 6) {
+        return true;
     }
     if (!dkBuild && isClassWantedLootItemEx(cat, sub, invLvl, invExc, invLuck, invOpt3, invAnc, invHasSkill, nil, cfg, bagSlot)) {
         return true; // Chỉ giữ Orb CHƯA HỌC (tối đa 1 viên/skill) & Vũ khí +Skill nâng cấp mạnh hơn đồ đang đeo!
@@ -19374,8 +19455,8 @@ static bool shouldVisitClassGearShop(void *self, ROLSettings *cfg, NSTimeInterva
             } else {
                 equippedArmorPcs++;
                 int aTier = getDkShopArmorTier(sub);
-                // Shop Herald Lorencia chỉ bán giáp Scale +0 (tier 3) -> đủ 5/5 Scale là hoàn tất giáp shop, không warp về vô ích!
-                if (eqExc == 0 && !eqAnc && aTier < 3) {
+                // Shop Herald Lorencia chỉ bán giáp Scale +0 (tier 3) -> đủ 5/5 Scale hoặc đồ +6/Exc/Thần là hoàn tất giáp shop, không warp về vô ích!
+                if (eqExc == 0 && !eqAnc && eqLvl < 6 && aTier < 3) {
                     hasUpgradeableArmor = true;
                 }
             }
@@ -24905,7 +24986,11 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         _cbBuyMp = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colRightX, rightY, colW, 15)
                                                 title:@"Bình Mana (MP) - Mua nhiều"
                                               checked:cfg.buyMp];
-        _cbBuyMp.onChanged = ^(BOOL val) { cfg.buyMp = val; [cfg save]; };
+        _cbBuyMp.onChanged = ^(BOOL val) {
+            cfg.buyMp = val;
+            [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyMpExplicit"];
+            [cfg save];
+        };
         [_viewTabMain addSubview:_cbBuyMp];
         rightY += 17;
         
@@ -24930,7 +25015,11 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         _cbBuyArrows = [[ROLCheckbox alloc] initWithFrame:CGRectMake(colRightX, rightY, colW, 15)
                                                     title:@"Mua Đạn: Arrow+3 / Bolt+3"
                                                   checked:cfg.buyArrows];
-        _cbBuyArrows.onChanged = ^(BOOL val) { cfg.buyArrows = val; [cfg save]; };
+        _cbBuyArrows.onChanged = ^(BOOL val) {
+            cfg.buyArrows = val;
+            [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyArrowsExplicit"];
+            [cfg save];
+        };
         [_viewTabMain addSubview:_cbBuyArrows];
         rightY += 17;
         
@@ -27412,6 +27501,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)hpTypeChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.hpType = seg.selectedSegmentIndex;
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyHpExplicit"];
     [cfg save];
     ROL_Log(@"[ROLAuto] HP potion type set to: %ld", (long)cfg.hpType);
 }
@@ -27420,6 +27510,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     ROLSettings *cfg = [ROLSettings shared];
     int hpVals[] = { 15, 50, 100, 200 };
     cfg.hpQuantity = hpVals[seg.selectedSegmentIndex];
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyHpExplicit"];
     [cfg save];
     [self updateLiveInfo];
     ROL_Log(@"[ROLAuto] HP purchase qty: %d", cfg.hpQuantity);
@@ -27428,6 +27519,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)mpTypeChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.mpType = seg.selectedSegmentIndex;
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyMpExplicit"];
     [cfg save];
     ROL_Log(@"[ROLAuto] MP potion type set to: %ld", (long)cfg.mpType);
 }
@@ -27436,6 +27528,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     ROLSettings *cfg = [ROLSettings shared];
     int mpVals[] = { 15, 50, 100, 200 };
     cfg.mpQuantity = mpVals[seg.selectedSegmentIndex];
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyMpExplicit"];
     [cfg save];
     [self updateLiveInfo];
     ROL_Log(@"[ROLAuto] MP purchase qty: %d", cfg.mpQuantity);
@@ -27444,6 +27537,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)arrowTypeChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.arrowType = seg.selectedSegmentIndex;
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyArrowsExplicit"];
     [cfg save];
     _statusLabel.text = [NSString stringWithFormat:@"Loại tên: %@", (cfg.arrowType == 0 ? @"Arrow +3 (Cung)" : @"Bolt +3 (Nỏ)")];
     ROL_Log(@"[ROLAuto] Arrow type set to: %ld (%@)", (long)cfg.arrowType, (cfg.arrowType == 0 ? @"Arrow +3" : @"Bolt +3"));
@@ -27452,6 +27546,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)arrowMinusTapped {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.arrowQuantity = MAX(5, cfg.arrowQuantity - 5);
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyArrowsExplicit"];
     [cfg save];
     int curArrows = (g_bootstrapInstance) ? getRemainingArrowCount(g_bootstrapInstance) : 0;
     if (curArrows == 255) curArrows = 0;
@@ -27463,6 +27558,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)arrowPlusTapped {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.arrowQuantity = MIN(100, cfg.arrowQuantity + 5);
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyArrowsExplicit"];
     [cfg save];
     int curArrows = (g_bootstrapInstance) ? getRemainingArrowCount(g_bootstrapInstance) : 0;
     if (curArrows == 255) curArrows = 0;
@@ -27717,15 +27813,13 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.isBotRunning = !cfg.isBotRunning;
     cfg.autoResumeOnCrash = cfg.isBotRunning;
+    // Ghi nhận rõ ý muốn của người dùng: CHỈ tạm dừng khi bấm Tạm dừng ở Điều khiển!
+    savePersistentUserPausedBot(!cfg.isBotRunning);
     
     if (cfg.isBotRunning) {
         clearManualInteractionState();
         s_manualGotoActive = NO;
-        // Chế độ đa điểm (Mode 2) tự quản lý di chuyển + xả skill mượt mà không để Helper tranh quyền; Mode 0/1 bật Helper
         cfg.enableMuHelper = YES;
-        if (cfg.combatMode == 2 && g_bootstrapInstance) {
-            ensureHelperStopped(g_bootstrapInstance);
-        }
         if (cfg.combatMode == 0 && (cfg.targetSpot.x <= 0 || cfg.targetSpot.y <= 0)) {
             if (cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0) {
                 cfg.targetSpot = cfg.currentCoord;
@@ -28134,13 +28228,11 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.isBotRunning = !cfg.isBotRunning;
     cfg.autoResumeOnCrash = cfg.isBotRunning;
+    savePersistentUserPausedBot(!cfg.isBotRunning);
     if (cfg.isBotRunning) {
         clearManualInteractionState();
         s_manualGotoActive = NO;
         cfg.enableMuHelper = YES;
-        if (cfg.combatMode == 2 && g_bootstrapInstance) {
-            ensureHelperStopped(g_bootstrapInstance);
-        }
         resetStepSubTarget();
         s_finalTarget = { -1, -1 };
         s_humanActiveTarget = { -1, -1 };
@@ -30891,19 +30983,25 @@ static void hook_GameBootstrap_Update(void *self) {
     
     now = [NSDate timeIntervalSinceReferenceDate];
     
-    // Tự động bật lại Bot Farm nếu autoReloginEnabled (hoặc SuperVip/non-farmer) và autoResumeOnCrash đang bật (chỉ 1 lần sau khi khởi động app)
+    // Mặc định khi đăng nhập / relogin vào game là TỰ ĐỘNG BẬT AUTO LUÔN;
+    // CHỈ dừng nếu người dùng đã chủ động bấm nút Tạm dừng ở phần Điều khiển!
     if (!s_hasRestoredCrashResume) {
         s_hasRestoredCrashResume = YES;
-        if ((cfg.autoReloginEnabled || isSuperVipAccount(cfg) || !cfg.isFarmer) && cfg.autoResumeOnCrash && !cfg.isBotRunning) {
+        if (!loadPersistentUserPausedBot()) {
             cfg.isBotRunning = YES;
+            cfg.autoResumeOnCrash = YES;
             cfg.enableMuHelper = YES;
             [cfg save];
-            ROL_Log(@"[ROLAuto AutoLogin] 🚀 GameBootstrap đã hoạt động trong thế giới game -> Tự động khôi phục Bot Farm (combatMode=%ld)!", (long)cfg.combatMode);
+            ROL_Log(@"[ROLAuto AutoLogin] 🚀 Đăng nhập vào thế giới game -> Mặc định TỰ ĐỘNG BẬT AUTO (combatMode=%ld)!", (long)cfg.combatMode);
         }
     }
     
     // Đồng bộ chỉ số Máu và Mana hiện tại của Hero (ưu tiên trực tiếp từ Network Client của Game)
     void *loginSync = s_currentLoginClient ? s_currentLoginClient : getLoginClient(self);
+    // Mới vào game: quét ngay item đang mặc trên người, đối chiếu với config build & lưu lại để không lặp lại bước đi shop thừa!
+    if (loginSync && (uintptr_t)loginSync > 0x100000000) {
+        scanAndSaveDkEquippedOnLogin(loginSync, cfg);
+    }
     if (loginSync && (uintptr_t)loginSync > 0x100000000 && g_offset_login_curHp > 0 && g_offset_login_maxHp > 0) {
         int curHp = *(int32_t *)((uintptr_t)loginSync + g_offset_login_curHp);
         int maxHp = *(int32_t *)((uintptr_t)loginSync + g_offset_login_maxHp);
@@ -35013,7 +35111,13 @@ run_main_fsm:
                             break;
                         }
 
-                        if (!isKeepableCleanJunkItem(t, byteObj, cfg, true)) {
+                        // TUYỆT ĐỐI KHÔNG BÁN ĐỒ +6 TRỞ LÊN!
+                        int sellItemLvl = (((uint8_t *)((uintptr_t)byteObj + 0x20))[1] >> 3) & 0x0F;
+                        if ((t / 512) <= 11 && sellItemLvl >= 6) {
+                            continue;
+                        }
+
+                        if (!isKeepableCleanJunkItem(t, byteObj, cfg, true, (int)s)) {
                             nextJunkSlot = (int)s;
                             break;
                         }

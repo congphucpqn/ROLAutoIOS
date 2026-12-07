@@ -906,6 +906,8 @@ struct DkShopCatalog {
 
 static DkShopCatalog s_dkShops[3];
 static NSString *s_dkShopHero = nil;
+static bool s_dkBuildShopCatalogLoaded = false;
+static NSString *s_dkEquippedScanDoneHero = nil;
 
 static inline int dkShopIndexForNpc(int npc) {
     if (npc == 251) return 0; // Hanzo
@@ -913,11 +915,137 @@ static inline int dkShopIndexForNpc(int npc) {
     return 2;                 // Herald
 }
 
+static NSString *dkShopCacheFilePath(void) {
+    return [getContainerDocumentsPath() stringByAppendingPathComponent:@"rol_dk_shop_cache.json"];
+}
+
+static NSString *dkEquippedBaselineFilePath(ROLSettings *cfg) {
+    NSString *hero = (cfg && cfg.characterName.length > 0) ? cfg.characterName : @"default";
+    NSMutableString *safe = [NSMutableString string];
+    for (NSUInteger i = 0; i < hero.length; i++) {
+        unichar ch = [hero characterAtIndex:i];
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+            [safe appendFormat:@"%C", ch];
+        }
+    }
+    if (safe.length == 0) [safe appendString:@"default"];
+    return [getContainerDocumentsPath() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"rol_dk_equipped_%@.json", safe]];
+}
+
+static void saveDkShopCatalogCache(void) {
+    NSMutableArray *shopsArr = [NSMutableArray arrayWithCapacity:3];
+    for (int s = 0; s < 3; ++s) {
+        const DkShopCatalog &cat = s_dkShops[s];
+        NSMutableArray *offersArr = [NSMutableArray arrayWithCapacity:cat.count];
+        for (int i = 0; i < cat.count; ++i) {
+            const DkShopOffer &o = cat.offers[i];
+            [offersArr addObject:@{
+                @"slot": @(o.slot),
+                @"group": @(o.group),
+                @"type": @(o.gear.type),
+                @"str": @(o.gear.str),
+                @"agi": @(o.gear.agi),
+                @"vit": @(o.gear.vit),
+                @"ene": @(o.gear.ene),
+                @"level": @(o.gear.level),
+                @"itemLevel": @(o.gear.itemLevel),
+                @"defense": @(o.gear.defense),
+                @"damage": @(o.gear.damage),
+                @"quality": @(o.gear.quality),
+                @"skillId": @(o.gear.skillId),
+                @"price": @(o.gear.price),
+                @"width": @(o.gear.width),
+                @"height": @(o.gear.height),
+                @"skill": @(o.gear.skill),
+                @"luck": @(o.gear.luck),
+                @"excellent": @(o.gear.excellent),
+                @"twoHands": @(o.gear.twoHands),
+                @"eligible": @(o.gear.eligible),
+                @"option": @(o.gear.option),
+                @"tier": @((int)o.gear.tier)
+            }];
+        }
+        [shopsArr addObject:@{
+            @"scannedOnce": @(cat.scannedOnce),
+            @"lastFailGold": @(cat.lastFailGold),
+            @"lastFailStr": @(cat.lastFailStr),
+            @"lastFailAgi": @(cat.lastFailAgi),
+            @"offers": offersArr
+        }];
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{ @"shops": shopsArr } options:0 error:nil];
+    if (data) {
+        [data writeToFile:dkShopCacheFilePath() atomically:YES];
+    }
+}
+
+static void loadDkShopCatalogCache(void) {
+    s_dkBuildShopCatalogLoaded = true;
+    NSData *data = [NSData dataWithContentsOfFile:dkShopCacheFilePath()];
+    if (!data) return;
+    NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![root isKindOfClass:[NSDictionary class]]) return;
+    NSArray *shopsArr = root[@"shops"];
+    if (![shopsArr isKindOfClass:[NSArray class]] || shopsArr.count < 3) return;
+    for (int s = 0; s < 3; ++s) {
+        NSDictionary *sd = shopsArr[s];
+        if (![sd isKindOfClass:[NSDictionary class]]) continue;
+        DkShopCatalog &cat = s_dkShops[s];
+        cat = {};
+        cat.scannedOnce = [sd[@"scannedOnce"] boolValue];
+        cat.lastFailGold = sd[@"lastFailGold"] ? [sd[@"lastFailGold"] intValue] : -1;
+        cat.lastFailStr = sd[@"lastFailStr"] ? [sd[@"lastFailStr"] intValue] : -1;
+        cat.lastFailAgi = sd[@"lastFailAgi"] ? [sd[@"lastFailAgi"] intValue] : -1;
+        NSArray *offersArr = sd[@"offers"];
+        if ([offersArr isKindOfClass:[NSArray class]]) {
+            for (NSDictionary *od in offersArr) {
+                if (cat.count >= kDkMaxShopOffers || ![od isKindOfClass:[NSDictionary class]]) break;
+                DkShopOffer o;
+                o.slot = [od[@"slot"] intValue];
+                o.group = [od[@"group"] intValue];
+                o.gear.type = [od[@"type"] intValue];
+                o.gear.str = [od[@"str"] intValue];
+                o.gear.agi = [od[@"agi"] intValue];
+                o.gear.vit = [od[@"vit"] intValue];
+                o.gear.ene = [od[@"ene"] intValue];
+                o.gear.level = [od[@"level"] intValue];
+                o.gear.itemLevel = [od[@"itemLevel"] intValue];
+                o.gear.defense = [od[@"defense"] intValue];
+                o.gear.damage = [od[@"damage"] intValue];
+                o.gear.quality = [od[@"quality"] intValue];
+                o.gear.skillId = [od[@"skillId"] intValue];
+                o.gear.price = [od[@"price"] intValue];
+                o.gear.width = [od[@"width"] intValue];
+                o.gear.height = [od[@"height"] intValue];
+                o.gear.skill = [od[@"skill"] boolValue];
+                o.gear.luck = [od[@"luck"] boolValue];
+                o.gear.excellent = [od[@"excellent"] boolValue];
+                o.gear.twoHands = [od[@"twoHands"] boolValue];
+                o.gear.eligible = [od[@"eligible"] boolValue];
+                o.gear.option = [od[@"option"] intValue];
+                o.gear.tier = (DkWeaponTier)[od[@"tier"] intValue];
+                cat.offers[cat.count++] = o;
+            }
+        }
+    }
+    ROL_Log(@"[ROL DK Farmer] Loaded persisted shop cache: Hanzo=%d(%d), Alex=%d(%d), Herald=%d(%d).",
+            s_dkShops[0].scannedOnce, s_dkShops[0].count,
+            s_dkShops[1].scannedOnce, s_dkShops[1].count,
+            s_dkShops[2].scannedOnce, s_dkShops[2].count);
+}
+
 static void syncDkShopBuildHero(ROLSettings *cfg) {
     NSString *hero = cfg.characterName ?: @"";
+    if (!s_dkBuildShopCatalogLoaded) {
+        loadDkShopCatalogCache();
+    }
     if ([s_dkShopHero isEqualToString:hero]) return;
     s_dkShopHero = [hero copy];
-    for (auto &shop : s_dkShops) shop = {};
+    // Chỉ reset fail snapshot theo nhân vật; GIỮ NGUYÊN catalog shop đã quét lưu trên đĩa!
+    for (auto &shop : s_dkShops) {
+        shop.lastScan = 0;
+    }
 }
 
 struct DkOwnedGearSummary {
@@ -926,17 +1054,31 @@ struct DkOwnedGearSummary {
     DkGear bestArmor[5];     // Best armor per part (0..4) across equipped and bag (that canPlan)
     bool hasKriss = false;
     bool hasScale[5] = {};
+    bool armorSatisfied[5] = {}; // Scale Luck+Opt, Excellent, +6 trở lên, hoặc set cao hơn Scale (Brass/Plate/Dragon...)
     bool hasSerpentOrHigher = false;
+    bool hasHighMainWeapon = false; // Vũ khí chính đang mặc là Exc hoặc +6 trở lên
     bool hasAnyWeapon = false;
+
+    static inline bool armorExceedsOrMatchesScale(const DkGear &g) {
+        if (g.type < 0) return false;
+        if (g.scale() || g.excellent || g.itemLevel >= 6) return true;
+        if (g.subtype() == 6 && (g.luck || g.option > 0 || g.itemLevel >= 3)) return true;
+        int tier = getDkShopArmorTier(g.subtype());
+        return (tier > 3); // Brass(4), Plate(5), Dragon(7), Black Dragon(9), Phoenix(11), Great Dragon(13)...
+    }
 
     explicit DkOwnedGearSummary(const DkInventory &inventory) {
         if (!inventory.items) return;
         for (int i = 0; i < 7; ++i) equipped[i] = readDkGearPacket(inventory.items[i]);
         if (equipped[0].category() >= 0 && equipped[0].category() <= 3) hasAnyWeapon = true;
         if (equipped[0].mainWeapon()) bestWeapon = equipped[0];
+        if (equipped[0].type >= 0 && (equipped[0].excellent || equipped[0].itemLevel >= 6)) {
+            hasHighMainWeapon = true;
+        }
         for (int part = 0; part < 5; ++part) {
             bestArmor[part] = equipped[2 + part];
             if (equipped[2 + part].scale()) hasScale[part] = true;
+            if (armorExceedsOrMatchesScale(equipped[2 + part])) armorSatisfied[part] = true;
         }
         for (uint32_t slot = 0; slot < inventory.count; ++slot) {
             if (slot >= 7 && slot < 12) continue;
@@ -952,6 +1094,7 @@ struct DkOwnedGearSummary {
             int part = item.category() - 7;
             if (part >= 0 && part < 5) {
                 if (item.scale()) hasScale[part] = true;
+                if (armorExceedsOrMatchesScale(item)) armorSatisfied[part] = true;
                 if (isBetterDkArmor(item, bestArmor[part])) bestArmor[part] = item;
             }
         }
@@ -959,18 +1102,18 @@ struct DkOwnedGearSummary {
 
     bool wantsGroup(int group) const {
         if (group == 0) {
-            // Want Kriss from Hanzo only while we don't own one AND haven't moved past Starter 1H to a 2H progression weapon.
-            return !hasKriss && !hasSerpentOrHigher && !(bestWeapon.mainWeapon() && bestWeapon.twoHands);
+            // Chỉ cần mua Kriss ở Hanzo khi chưa có Kriss, chưa vượt mốc Serpent Spear, chưa cầm vũ khí 2 tay hoặc vũ khí +6/Exc.
+            return !hasKriss && !hasSerpentOrHigher && !hasHighMainWeapon && !(bestWeapon.mainWeapon() && bestWeapon.twoHands);
         }
         if (group == 1) {
-            return !hasSerpentOrHigher;
+            return !hasSerpentOrHigher && !hasHighMainWeapon;
         }
         if (group == 2) {
-            return !hasSerpentOrHigher && (!bestWeapon.mainWeapon() || bestWeapon.tier == DkWeaponTier::Starter);
+            return !hasSerpentOrHigher && !hasHighMainWeapon && (!bestWeapon.mainWeapon() || bestWeapon.tier == DkWeaponTier::Starter);
         }
         if (group >= 3 && group < kDkOfferCount) {
             int part = group - 3;
-            return !hasScale[part] && !bestArmor[part].excellent;
+            return !armorSatisfied[part];
         }
         return false;
     }
@@ -987,6 +1130,72 @@ struct DkOwnedGearSummary {
         return false;
     }
 };
+
+// Quét toàn bộ trang bị đang mặc ngay khi đăng nhập vào game, đối chiếu với config build và lưu snapshot xuống đĩa
+// để lần đăng nhập sau không phải chạy lại các shop kiểm tra đồ một cách vô ích!
+static void scanAndSaveDkEquippedOnLogin(void *login, ROLSettings *cfg) {
+    if ((uintptr_t)login < 0x100000000 || !cfg) return;
+    NSString *hero = cfg.characterName ?: @"default";
+    if ([s_dkEquippedScanDoneHero isEqualToString:hero]) return;
+    DkInventory inventory(login, cfg);
+    if (!inventory.items || inventory.count < 12) return;
+
+    // Đảm bảo ít nhất dữ liệu slot trang bị đã sẵn sàng (heroLevel > 0 hoặc đã có món đồ/stats > 0)
+    if (inventory.str <= 0 && inventory.agi <= 0 && cfg.heroLevel <= 0) return;
+    syncDkShopBuildHero(cfg);
+    DkOwnedGearSummary owned(inventory);
+
+    s_dkEquippedScanDoneHero = [hero copy];
+    NSMutableArray *eqTypes = [NSMutableArray arrayWithCapacity:7];
+    NSMutableArray *eqLvls = [NSMutableArray arrayWithCapacity:7];
+    int armorSatCount = 0;
+    for (int i = 0; i < 7; ++i) {
+        [eqTypes addObject:@(owned.equipped[i].type)];
+        [eqLvls addObject:@(owned.equipped[i].itemLevel)];
+    }
+    NSMutableArray *armSat = [NSMutableArray arrayWithCapacity:5];
+    for (int p = 0; p < 5; ++p) {
+        if (owned.armorSatisfied[p]) armorSatCount++;
+        [armSat addObject:@(owned.armorSatisfied[p])];
+    }
+
+    // Nếu trên người đã mặc đủ vũ khí + giáp vượt/bằng đồ shop -> đánh dấu các shop đã được đối chiếu xong
+    // để tuyệt đối không chạy về shop quét lại khi mới đăng nhập!
+    bool shopsUpdated = false;
+    if (!owned.wantsGroup(0) && !owned.wantsGroup(2) && armorSatCount >= 5 && !s_dkShops[0].scannedOnce) {
+        s_dkShops[0].scannedOnce = true; shopsUpdated = true;
+    }
+    if (!owned.wantsGroup(1) && armorSatCount >= 5 && !s_dkShops[1].scannedOnce) {
+        s_dkShops[1].scannedOnce = true; shopsUpdated = true;
+    }
+    if (armorSatCount >= 5 && !s_dkShops[2].scannedOnce) {
+        s_dkShops[2].scannedOnce = true; shopsUpdated = true;
+    }
+    if (shopsUpdated) {
+        saveDkShopCatalogCache();
+    }
+
+    NSDictionary *snap = @{
+        @"hero": hero,
+        @"level": @(cfg.heroLevel),
+        @"equipped_types": eqTypes,
+        @"equipped_levels": eqLvls,
+        @"has_weapon": @(owned.hasAnyWeapon),
+        @"has_serpent_or_higher": @(owned.hasSerpentOrHigher),
+        @"has_high_weapon": @(owned.hasHighMainWeapon),
+        @"has_kriss": @(owned.hasKriss),
+        @"armor_satisfied": armSat,
+        @"armor_satisfied_count": @(armorSatCount),
+        @"updated": @((long)[[NSDate date] timeIntervalSince1970])
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:snap options:0 error:nil];
+    if (data) {
+        [data writeToFile:dkEquippedBaselineFilePath(cfg) atomically:YES];
+    }
+    ROL_Log(@"[ROL GearScan] ✅ Mới vào game đã quét trang bị đang mặc '%@' (Lv%ld): Vũ khí=%d (Serpent+=%d, High+6/Exc=%d), Kriss=%d, Giáp đạt chuẩn=%d/5 -> Đã lưu đối chiếu!",
+            hero, (long)cfg.heroLevel, owned.equipped[0].type, (int)owned.hasSerpentOrHigher,
+            (int)owned.hasHighMainWeapon, (int)owned.hasKriss, armorSatCount);
+}
 
 static bool selectBestShopPlans(const DkInventory &inventory, const DkOwnedGearSummary &owned,
                                 const DkShopCatalog &catalog, int gold, int (&shopSlots)[kDkOfferCount]) {
@@ -1061,11 +1270,15 @@ static int pickDkBuildShop(void *login, ROLSettings *cfg, int map, int gold, NST
         }
         if (!shopRelevant) continue;
 
-        // First-time discovery scan of each relevant shop so we know real item requirements immediately.
+        // First-time discovery scan ONLY when hero truly needs shop items (no weapon, or low-level in Lorencia)
+        // and has enough Zen to buy. Never drag an already-geared hero from Devias/Atlans back to Lorencia shops on login!
+        // Once scanned, catalog.scannedOnce is persisted on disk so relogin NEVER repeats unnecessary shop trips!
         if (!catalog.scannedOnce) {
+            if (map != 0 && owned.hasAnyWeapon && inventory.level > 25) continue;
             if (catalog.lastScan > 0 && now - catalog.lastScan < 45.0) continue;
-            if (shopIdx == 2 && gold < (map == 0 ? 1000 : 3000)) continue;
-            if (shopIdx == 1 && gold < (map == 0 ? 1500 : 3500)) continue;
+            if (shopIdx == 0 && !owned.wantsGroup(0) && !owned.wantsGroup(2) && gold < (map == 0 ? 5000 : 8000)) continue;
+            if (shopIdx == 2 && gold < (map == 0 ? 8000 : 12000)) continue;
+            if (shopIdx == 1 && gold < (map == 0 ? 15000 : 20000)) continue;
             return kDkGearNpcs[shopIdx];
         }
 
@@ -1115,7 +1328,8 @@ static void readDkBuildShop(void *login, ROLSettings *cfg, int npc, void **items
 
     DkOwnedGearSummary owned(inventory);
     selectBestShopPlans(inventory, owned, catalog, gold, shopSlots);
-    ROL_Log(@"[ROL DK Farmer] Scanned NPC %d: %d relevant offers cached (gold=%d, STR=%d, AGI=%d).",
+    saveDkShopCatalogCache();
+    ROL_Log(@"[ROL DK Farmer] Scanned NPC %d: %d relevant offers cached & persisted (gold=%d, STR=%d, AGI=%d).",
             npc, catalog.count, gold, inventory.str, inventory.agi);
 }
 
@@ -1132,6 +1346,7 @@ static void markDkBuildShopBuyFailed(void *login, ROLSettings *cfg, int npc, int
         catalog.lastFailStr = *(int32_t *)((uintptr_t)login + (g_offset_login_str ?: 0x4d4));
         catalog.lastFailAgi = *(int32_t *)((uintptr_t)login + (g_offset_login_agi ?: 0x4d8));
     }
+    saveDkShopCatalogCache();
 }
 
 static void clearDkBuildShopBuyFail(ROLSettings *cfg, int npc) {
@@ -1140,6 +1355,7 @@ static void clearDkBuildShopBuyFail(ROLSettings *cfg, int npc) {
     catalog.lastFailGold = -1;
     catalog.lastFailStr = -1;
     catalog.lastFailAgi = -1;
+    saveDkShopCatalogCache();
 }
 
 static bool findDkBuildStatTarget(const DkInventory &inventory, ROLSettings *cfg, DkGear &outTarget, bool &outUrgent) {
