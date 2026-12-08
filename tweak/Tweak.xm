@@ -2725,6 +2725,8 @@ static bool (*MuItem_GetHasLuckOption)(void *item) = NULL;
 static int (*MuItem_GetOption3)(void *item) = NULL;
 static void* (*MuItem_FromPacket)(void *rawByteArr, int offset) = NULL;
 static Il2CppClass *s_itemClass = NULL;
+static bool s_muItemIsValueType = false;
+static uint32_t s_muItemInstanceSize = 0;
 
 static BOOL init_il2cpp_runtime() {
     p_il2cpp_string_chars = (il2cpp_string_chars_fn)dlsym(RTLD_DEFAULT, "il2cpp_string_chars");
@@ -10016,18 +10018,22 @@ static void getByteObjItemRequirements(void *byteObj, int *outStr, int *outAgi, 
         int lvl = (raw[1] >> 3) & 0x0F;
 
         bool parsedFromMuItem = false;
-        if (MuItem_FromPacket && isCurrentThreadIl2CppAttached()) {
-            @try {
-                void *muItem = MuItem_FromPacket(byteObj, 0);
-                if (muItem && (uintptr_t)muItem > 0x100000000) {
-                    reqStr = *(int32_t *)((uintptr_t)muItem + 0x54);
-                    reqAgi = *(int32_t *)((uintptr_t)muItem + 0x58);
-                    reqEne = *(int32_t *)((uintptr_t)muItem + 0x5c);
-                    reqLvl = *(int32_t *)((uintptr_t)muItem + 0x68);
-                    if (MuItem_GetHasSkillOption) hasSkill = MuItem_GetHasSkillOption(muItem);
-                    parsedFromMuItem = true;
-                }
-            } @catch (id ex) {}
+        if (!s_muItemIsValueType && MuItem_FromPacket && isCurrentThreadIl2CppAttached()) {
+            try {
+                @try {
+                    void *muItem = MuItem_FromPacket(byteObj, 0);
+                    if (muItem && (uintptr_t)muItem > 0x100000000) {
+                        if (s_muItemInstanceSize >= 0x6c) {
+                            reqStr = *(int32_t *)((uintptr_t)muItem + 0x54);
+                            reqAgi = *(int32_t *)((uintptr_t)muItem + 0x58);
+                            reqEne = *(int32_t *)((uintptr_t)muItem + 0x5c);
+                            reqLvl = *(int32_t *)((uintptr_t)muItem + 0x68);
+                        }
+                        if (MuItem_GetHasSkillOption) hasSkill = MuItem_GetHasSkillOption(muItem);
+                        parsedFromMuItem = (s_muItemInstanceSize >= 0x6c);
+                    }
+                } @catch (id ex) {}
+            } catch (...) {}
         }
         if (!parsedFromMuItem) {
             if (cat == 4 && !isQuiverItem(fullType, byteObj)) {
@@ -14764,281 +14770,39 @@ static void armInjectedTouchGuard(double durationSec) {
 }
 
 static void injectHumanTouch(float u, float v, NSString *action, bool allowWakeBatterySaver) {
-    if (u < 0.0f) u = 0.0f; if (u > 1.0f) u = 1.0f;
-    if (v < 0.0f) v = 0.0f; if (v > 1.0f) v = 1.0f;
-
-    // Tránh chồng lấp cử chỉ giả lập khi cử chỉ cũ chưa kết thúc (trừ khi là lệnh điều khiển từ xa chủ động)
-    if (!allowWakeBatterySaver && (s_activeSynthTouch != nil || [NSDate timeIntervalSinceReferenceDate] < s_synthTouchBusyUntil)) {
+    // ỔN ĐỊNH TUYỆT ĐỐI: KHÔNG bao giờ tự tạo [[UITouch alloc] init] bằng KVC rồi bơm touchesBegan:withEvent:nil vào UnityView!
+    // Trên iOS 15-18 + Unity, giả lập UITouch thủ công dễ gây EXC_BAD_ACCESS / NSUnknownKeyException ngay khi đánh quái 1-2 phát.
+    // Chỉ cho phép bấm UIControl hợp lệ khi là lệnh điều khiển từ xa (allowWakeBatterySaver == true).
+    if (!allowWakeBatterySaver) {
         return;
     }
-
-    ROLHumanPersona persona = getHumanPersona([ROLSettings shared]);
-    double holdDur = (double)persona.tapHoldBaseSec * rolHumanRand(0.75, 1.38);
-    if (holdDur < 0.042) holdDur = 0.042;
-    if (holdDur > 0.175) holdDur = 0.175;
-    armInjectedTouchGuard(holdDur);
-
+    if (u < 0.0f) u = 0.0f; if (u > 1.0f) u = 1.0f;
+    if (v < 0.0f) v = 0.0f; if (v > 1.0f) v = 1.0f;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (allowWakeBatterySaver) {
-            g_forceWake3dCameraNow = true;
-            if (BatterySaver_Exit && BatterySaver_get_Active && BatterySaver_get_Active()) {
-                BatterySaver_Exit();
-                setScreenDimmed(false);
-                ROL_Log(@"[ROLRemote] ⚡ Đã đánh thức màn hình khỏi Tiết Kiệm Pin để thực hiện thao tác Remote!");
-            }
-        } else if ((BatterySaver_get_Active && BatterySaver_get_Active()) || g_a9Zero3dGpuActive) {
-            s_synthTouchBusyUntil = 0;
-            s_isInjectingTouch = false;
-            return;
+        g_forceWake3dCameraNow = true;
+        if (BatterySaver_Exit && BatterySaver_get_Active && BatterySaver_get_Active()) {
+            try { @try { BatterySaver_Exit(); } @catch (id ex) {} } catch (...) {}
+            setScreenDimmed(false);
         }
-
-        if (s_activeSynthTouch) {
-            cancelActiveSyntheticTouchOnMain();
-            s_isInjectingTouch = true;
-        }
-
         UIWindow *win = [UIApplication sharedApplication].keyWindow;
         if (!win && [UIApplication sharedApplication].windows.count > 0) {
             win = [UIApplication sharedApplication].windows.firstObject;
         }
         if (!win || win.bounds.size.width < 10.0f || win.bounds.size.height < 10.0f) return;
-
-        float w = (float)win.bounds.size.width;
-        float h = (float)win.bounds.size.height;
-        CGPoint pt = CGPointMake(u * w, v * h);
-        // Vi dịch tự nhiên lúc nhấc ngón cái (±0.7 .. 2.3 pt) để không bao giờ 0-delta máy móc
-        float liftDriftX = (float)rolHumanRand(-persona.tremorAmpPt, persona.tremorAmpPt);
-        float liftDriftY = (float)rolHumanRand(-persona.tremorAmpPt, persona.tremorAmpPt);
-        CGPoint endPt = CGPointMake(fminf(w - 1.0f, fmaxf(1.0f, (float)pt.x + liftDriftX)),
-                                    fminf(h - 1.0f, fmaxf(1.0f, (float)pt.y + liftDriftY)));
-
+        CGPoint pt = CGPointMake(u * (float)win.bounds.size.width, v * (float)win.bounds.size.height);
         UIView *hitView = [win hitTest:pt withEvent:nil];
-        if (!hitView) hitView = win;
-
-        if ([action hasPrefix:@"human_"] || [action hasPrefix:@"corr_"]) {
-            static NSTimeInterval s_lastHumanTouchLogAt = 0;
-            NSTimeInterval nowLog = [NSDate timeIntervalSinceReferenceDate];
-            if (nowLog - s_lastHumanTouchLogAt >= 20.0) {
-                s_lastHumanTouchLogAt = nowLog;
-                ROL_Log(@"[ROLHuman] 👆 Human Tap '%@' (u=%.3f, v=%.3f) hold=%.0fms drift=(%.1f,%.1f) on <%@>",
-                        action, u, v, holdDur * 1000.0, liftDriftX, liftDriftY, NSStringFromClass([hitView class]));
-            }
-        } else {
-            ROL_Log(@"[ROLRemote] 👆 Remote Touch '%@' tại (u=%.3f, v=%.3f) -> Point (%.1f, %.1f) trên View <%@: %p>",
-                    action, u, v, pt.x, pt.y, NSStringFromClass([hitView class]), hitView);
-        }
-
-        if (allowWakeBatterySaver && [hitView isKindOfClass:[UIControl class]]) {
-            UIControl *ctrl = (UIControl *)hitView;
-            [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
-            return;
-        }
-
-        @try {
-            uint32_t mySeq = ++s_activeSynthSeq;
-            UITouch *touch = [[UITouch alloc] init];
-            [touch setValue:[NSValue valueWithCGPoint:pt] forKey:@"locationInWindow"];
-            [touch setValue:[NSValue valueWithCGPoint:pt] forKey:@"previousLocationInWindow"];
-            [touch setValue:win forKey:@"window"];
-            [touch setValue:hitView forKey:@"view"];
-            [touch setValue:@(1) forKey:@"tapCount"];
-            [touch setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
-
-            NSSet *touches = [NSSet setWithObject:touch];
-            s_activeSynthTouch = touch;
-            s_activeSynthView = hitView;
-
-            [touch setValue:@(UITouchPhaseBegan) forKey:@"phase"];
-            if ([hitView respondsToSelector:@selector(touchesBegan:withEvent:)]) {
-                [hitView touchesBegan:touches withEvent:nil];
-            }
-
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(holdDur * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (s_activeSynthSeq != mySeq || s_activeSynthTouch != touch) return;
-                s_activeSynthTouch = nil;
-                s_activeSynthView = nil;
-                @try {
-                    [touch setValue:[NSValue valueWithCGPoint:endPt] forKey:@"locationInWindow"];
-                    [touch setValue:[NSValue valueWithCGPoint:pt] forKey:@"previousLocationInWindow"];
-                    [touch setValue:@(UITouchPhaseEnded) forKey:@"phase"];
-                    [touch setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
-                    if ([hitView respondsToSelector:@selector(touchesEnded:withEvent:)]) {
-                        [hitView touchesEnded:touches withEvent:nil];
-                    }
-                } @catch (id exEnd) {}
-            });
-        } @catch (id ex) {
-            s_activeSynthTouch = nil;
-            s_activeSynthView = nil;
-            ROL_Log(@"[ROLRemote] ⚠️ Lỗi UIKit Touch: %@", ex);
+        if ([hitView isKindOfClass:[UIControl class]]) {
+            @try {
+                [(UIControl *)hitView sendActionsForControlEvents:UIControlEventTouchUpInside];
+            } @catch (id ex) {}
         }
     });
 }
 
 static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *tag, bool allowWakeBatterySaver) {
-    if (u1 < 0.0f) u1 = 0.0f; if (u1 > 1.0f) u1 = 1.0f;
-    if (v1 < 0.0f) v1 = 0.0f; if (v1 > 1.0f) v1 = 1.0f;
-    if (u2 < 0.0f) u2 = 0.0f; if (u2 > 1.0f) u2 = 1.0f;
-    if (v2 < 0.0f) v2 = 0.0f; if (v2 > 1.0f) v2 = 1.0f;
-
-    if (!allowWakeBatterySaver && (s_activeSynthTouch != nil || [NSDate timeIntervalSinceReferenceDate] < s_synthTouchBusyUntil)) {
-        return;
-    }
-
-    ROLHumanPersona persona = getHumanPersona([ROLSettings shared]);
-    armInjectedTouchGuard(0.65);
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (allowWakeBatterySaver) {
-            g_forceWake3dCameraNow = true;
-            if (BatterySaver_Exit && BatterySaver_get_Active && BatterySaver_get_Active()) {
-                BatterySaver_Exit();
-                setScreenDimmed(false);
-            }
-        } else if ((BatterySaver_get_Active && BatterySaver_get_Active()) || g_a9Zero3dGpuActive) {
-            s_synthTouchBusyUntil = 0;
-            s_isInjectingTouch = false;
-            return;
-        }
-
-        if (s_activeSynthTouch) {
-            cancelActiveSyntheticTouchOnMain();
-            s_isInjectingTouch = true;
-        }
-
-        UIWindow *win = [UIApplication sharedApplication].keyWindow;
-        if (!win && [UIApplication sharedApplication].windows.count > 0) {
-            win = [UIApplication sharedApplication].windows.firstObject;
-        }
-        if (!win || win.bounds.size.width < 10.0f || win.bounds.size.height < 10.0f) return;
-
-        float w = (float)win.bounds.size.width;
-        float h = (float)win.bounds.size.height;
-        CGPoint p0 = CGPointMake(u1 * w, v1 * h);
-        CGPoint p2 = CGPointMake(u2 * w, v2 * h);
-        float dx = (float)(p2.x - p0.x);
-        float dy = (float)(p2.y - p0.y);
-        float distPt = hypotf(dx, dy);
-        if (distPt < 4.0f) {
-            s_synthTouchBusyUntil = 0;
-            injectHumanTouch(u1, v1, tag ?: @"short_tap", allowWakeBatterySaver);
-            return;
-        }
-
-        // Quỹ đạo cong Bezier bậc 2 mô phỏng cổ tay / ngón cái người thật + vận tốc ease-in/out
-        float curveMag = (persona.arcCurvature + (float)rolHumanRand(-0.055, 0.055)) * distPt;
-        float perpX = -dy / distPt;
-        float perpY = dx / distPt;
-        float midBias = (float)rolHumanRand(0.38, 0.62);
-        CGPoint pc = CGPointMake(p0.x + dx * midBias + perpX * curveMag,
-                                 p0.y + dy * midBias + perpY * curveMag);
-
-        int steps = (int)lroundf(distPt / 16.0f) + (int)arc4random_uniform(3);
-        if (steps < 5) steps = 5;
-        if (steps > (g_isLegacyLowRamDevice ? 7 : 13)) steps = (g_isLegacyLowRamDevice ? 7 : 13);
-
-        double totalDur = (double)distPt / ((double)persona.swipeSpeedPtPerSec * rolHumanRand(0.80, 1.25));
-        if (totalDur < 0.11) totalDur = 0.11;
-        if (totalDur > 0.56) totalDur = 0.56;
-        armInjectedTouchGuard(totalDur);
-
-        // Chuẩn bị sẵn mảng điểm Bezier + rung vi mô ngón tay + mốc thời gian không đều
-        NSMutableArray<NSValue *> *pts = [NSMutableArray arrayWithCapacity:(NSUInteger)(steps + 1)];
-        NSMutableArray<NSNumber *> *times = [NSMutableArray arrayWithCapacity:(NSUInteger)(steps + 1)];
-        [pts addObject:[NSValue valueWithCGPoint:p0]];
-        [times addObject:@(0.0)];
-
-        for (int i = 1; i <= steps; i++) {
-            float uRaw = (float)i / (float)steps;
-            float t = uRaw * uRaw * (3.0f - 2.0f * uRaw);
-            float oneMinusT = 1.0f - t;
-            float bx = oneMinusT * oneMinusT * (float)p0.x + 2.0f * oneMinusT * t * (float)pc.x + t * t * (float)p2.x;
-            float by = oneMinusT * oneMinusT * (float)p0.y + 2.0f * oneMinusT * t * (float)pc.y + t * t * (float)p2.y;
-            if (i < steps) {
-                float taper = sinf(uRaw * (float)M_PI);
-                bx += (float)rolHumanRand(-persona.tremorAmpPt, persona.tremorAmpPt) * (0.4f + 0.6f * taper);
-                by += (float)rolHumanRand(-persona.tremorAmpPt, persona.tremorAmpPt) * (0.4f + 0.6f * taper);
-            }
-            bx = fminf(w - 1.0f, fmaxf(1.0f, bx));
-            by = fminf(h - 1.0f, fmaxf(1.0f, by));
-            [pts addObject:[NSValue valueWithCGPoint:CGPointMake(bx, by)]];
-
-            double dtFrac = (i == steps) ? 1.0 : ((double)uRaw + rolHumanRand(-0.035, 0.035));
-            double prevT = times.lastObject.doubleValue;
-            double stepT = MAX(prevT + 0.011, MIN(totalDur, dtFrac * totalDur));
-            [times addObject:@(stepT)];
-        }
-
-        UIView *hitView = [win hitTest:p0 withEvent:nil] ?: win;
-        if (tag && ([tag hasPrefix:@"human_"] || [tag hasPrefix:@"corr_"])) {
-            static NSTimeInterval s_lastHumanSwipeLogAt = 0;
-            NSTimeInterval nowSwLog = [NSDate timeIntervalSinceReferenceDate];
-            if (nowSwLog - s_lastHumanSwipeLogAt >= 20.0) {
-                s_lastHumanSwipeLogAt = nowSwLog;
-                ROL_Log(@"[ROLHuman] 〰️ Bezier Swipe [%@] (%.1f,%.1f)->(%.1f,%.1f) steps=%d dur=%.0fms curve=%.1fpt on <%@>",
-                        tag, p0.x, p0.y, p2.x, p2.y, steps, totalDur * 1000.0, curveMag, NSStringFromClass([hitView class]));
-            }
-        } else {
-            ROL_Log(@"[ROLHuman] 〰️ Bezier Swipe [%@] (%.1f,%.1f)->(%.1f,%.1f) steps=%d dur=%.0fms curve=%.1fpt on <%@>",
-                    tag ?: @"swipe", p0.x, p0.y, p2.x, p2.y, steps, totalDur * 1000.0, curveMag, NSStringFromClass([hitView class]));
-        }
-
-        @try {
-            uint32_t mySeq = ++s_activeSynthSeq;
-            UITouch *touch = [[UITouch alloc] init];
-            [touch setValue:[NSValue valueWithCGPoint:p0] forKey:@"locationInWindow"];
-            [touch setValue:[NSValue valueWithCGPoint:p0] forKey:@"previousLocationInWindow"];
-            [touch setValue:win forKey:@"window"];
-            [touch setValue:hitView forKey:@"view"];
-            [touch setValue:@(1) forKey:@"tapCount"];
-            [touch setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
-
-            NSSet *touches = [NSSet setWithObject:touch];
-            s_activeSynthTouch = touch;
-            s_activeSynthView = hitView;
-
-            [touch setValue:@(UITouchPhaseBegan) forKey:@"phase"];
-            if ([hitView respondsToSelector:@selector(touchesBegan:withEvent:)]) {
-                [hitView touchesBegan:touches withEvent:nil];
-            }
-
-            for (int i = 1; i <= steps; i++) {
-                double delaySec = times[(NSUInteger)i].doubleValue;
-                CGPoint curPt = pts[(NSUInteger)i].CGPointValue;
-                CGPoint prevPt = pts[(NSUInteger)(i - 1)].CGPointValue;
-                bool isEnd = (i == steps);
-
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if (s_activeSynthSeq != mySeq || s_activeSynthTouch != touch) return;
-                    if (isEnd) {
-                        s_activeSynthTouch = nil;
-                        s_activeSynthView = nil;
-                    }
-                    @try {
-                        [touch setValue:[NSValue valueWithCGPoint:curPt] forKey:@"locationInWindow"];
-                        [touch setValue:[NSValue valueWithCGPoint:prevPt] forKey:@"previousLocationInWindow"];
-                        [touch setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
-                        [touch setValue:@(isEnd ? UITouchPhaseEnded : UITouchPhaseMoved) forKey:@"phase"];
-                        if (isEnd) {
-                            if ([hitView respondsToSelector:@selector(touchesEnded:withEvent:)]) {
-                                [hitView touchesEnded:touches withEvent:nil];
-                            }
-                        } else {
-                            if ([hitView respondsToSelector:@selector(touchesMoved:withEvent:)]) {
-                                [hitView touchesMoved:touches withEvent:nil];
-                            }
-                        }
-                    } @catch (id ex2) {
-                        s_activeSynthTouch = nil;
-                        s_activeSynthView = nil;
-                    }
-                });
-            }
-        } @catch (id ex) {
-            s_activeSynthTouch = nil;
-            s_activeSynthView = nil;
-        }
-    });
+    // Tắt hoàn toàn bơm UITouch swipe giả lập vào UnityView để đảm bảo 100% không crash app!
+    (void)u1; (void)v1; (void)u2; (void)v2; (void)tag; (void)allowWakeBatterySaver;
+    return;
 }
 
 static void injectRemoteTouch(float u, float v, NSString *action) {
@@ -15049,106 +14813,10 @@ static void injectRemoteSwipe(float u1, float v1, float u2, float v2) {
     injectHumanSwipe(u1, v1, u2, v2, @"remote_swipe", true);
 }
 
-// Giả lập thao tác ngón tay GẮN LIỀN VỚI HÀNH ĐỘNG THỰC TẾ (anti-bot input-packet correlation):
-// actionKind:
-//   0 = combat thumb tap (vùng phím đánh/skill)
-//   1 = directional joystick Bezier drag theo hướng đi thật
-//   2 = ground loot tap (vùng trung tâm nhặt đồ)
-//   3 = potion quick-slot tap (vùng bình máu/mana)
-//   4 = target-switch / focus tap (khi khóa mục tiêu quái mới)
 static void emitCorrelatedHumanInput(int actionKind, float dirX, float dirY) {
-    if (isUserManuallyInteracting()) return;
-    if ((BatterySaver_get_Active && BatterySaver_get_Active()) || g_a9Zero3dGpuActive) return;
-    ROLSettings *cfgHlp = [ROLSettings shared];
-    if (cfgHlp && cfgHlp.combatMode == 0 && cfgHlp.enableMuHelper) {
-        // Khi chế độ Cắm MU Helper tại chỗ (cả lúc đang chạy ra bãi lẫn lúc đã bật Helper): không chạm joystick ảo hoặc tap ground giả lập!
-        return;
-    }
-    if (s_activeSynthTouch != nil || [NSDate timeIntervalSinceReferenceDate] < s_synthTouchBusyUntil + 0.08) return;
-
-    ROLSettings *cfg = [ROLSettings shared];
-    if (!cfg || !cfg.isBotRunning) return;
-    ROLHumanPersona p = getHumanPersona(cfg);
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-
-    static NSTimeInterval s_lastCorrAt[5] = { 0, 0, 0, 0, 0 };
-    static NSTimeInterval s_lastAnyCorrAt = 0;
-    if (actionKind < 0 || actionKind > 4) return;
-    if (now - s_lastAnyCorrAt < (0.48 * (double)p.tempoScale)) return;
-
-    double baseGap = (actionKind == 0) ? 2.4 :
-                     ((actionKind == 1) ? 3.2 :
-                     ((actionKind == 2) ? 1.9 :
-                     ((actionKind == 3) ? 2.8 : 2.2)));
-    double minGap = baseGap * (double)p.tempoScale / (double)fmaxf(0.70f, p.touchDensityScale);
-    if (now - s_lastCorrAt[actionKind] < minGap) return;
-
-    // Xác suất phát cử chỉ riêng biệt theo persona.seed & archetype -> mỗi máy một tần suất và phong cách chạm khác nhau
-    uint32_t baseProb = (actionKind == 0) ? 44u :
-                        ((actionKind == 1) ? 38u :
-                        ((actionKind == 2) ? 46u :
-                        ((actionKind == 3) ? 52u : 34u)));
-    uint32_t seedOffset = (p.seed >> ((actionKind * 5) % 24)) % 19u;
-    uint32_t effProb = (uint32_t)lroundf((float)(baseProb + seedOffset) * p.touchDensityScale);
-    if (effProb > 88u) effProb = 88u;
-    if (arc4random_uniform(100) >= effProb) return;
-
-    s_lastCorrAt[actionKind] = now;
-    s_lastAnyCorrAt = now;
-    if (actionKind == 0) {
-        // Chạm nhẹ gần vùng ngón cái tay đánh/skill (vùng an toàn không bấm nhầm nút hệ thống)
-        float anchorU = (p.handedness > 0 ? 0.71f : 0.63f) + ((float)((p.seed >> 3) & 0x1Fu) - 16.0f) * 0.002f;
-        float anchorV = 0.54f + ((float)((p.seed >> 8) & 0x1Fu) - 16.0f) * 0.002f;
-        float u = fminf(0.82f, fmaxf(0.54f, anchorU + (float)rolHumanRand(-0.068, 0.068)));
-        float v = fminf(0.66f, fmaxf(0.38f, anchorV + (float)rolHumanRand(-0.075, 0.075)));
-        injectHumanTouch(u, v, @"corr_combat_tap", false);
-        s_humanSimActionCount++;
-        s_humanCorrTouchCount++;
-        s_humanSimLastAction = [NSString stringWithFormat:@"corr_atk(%.2f,%.2f)", u, v];
-    } else if (actionKind == 1) {
-        // Kéo nhẹ joystick ảo theo đúng hướng di chuyển (dirX, dirY) với đường cong Bezier riêng từng máy
-        float len = hypotf(dirX, dirY);
-        float nx = (len > 0.01f) ? (dirX / len) : ((arc4random_uniform(2) == 0) ? 1.0f : -1.0f);
-        float ny = (len > 0.01f) ? (-dirY / len) : ((arc4random_uniform(2) == 0) ? 0.6f : -0.6f);
-        float joyBaseU = (p.handedness > 0) ? 0.155f : 0.168f;
-        float joyBaseV = (p.handedness > 0) ? 0.742f : 0.730f;
-        float u1 = (float)rolHumanRand(joyBaseU - 0.020, joyBaseU + 0.022);
-        float v1 = (float)rolHumanRand(joyBaseV - 0.024, joyBaseV + 0.024);
-        float span = (float)rolHumanRand(0.028, 0.058);
-        float u2 = fminf(0.24f, fmaxf(0.08f, u1 + nx * span + (float)rolHumanRand(-0.009, 0.009)));
-        float v2 = fminf(0.84f, fmaxf(0.66f, v1 + ny * span + (float)rolHumanRand(-0.009, 0.009)));
-        injectHumanSwipe(u1, v1, u2, v2, @"corr_move_joy", false);
-        s_humanSimActionCount++;
-        s_humanCorrTouchCount++;
-        s_humanSimLastAction = [NSString stringWithFormat:@"corr_move(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
-    } else if (actionKind == 2) {
-        // Chạm nhặt đồ vùng trung tâm màn hình
-        float u = fminf(0.68f, fmaxf(0.32f, 0.50f + (float)rolHumanRand(-0.115, 0.115)));
-        float v = fminf(0.60f, fmaxf(0.36f, 0.48f + (float)rolHumanRand(-0.085, 0.085)));
-        injectHumanTouch(u, v, @"corr_loot_tap", false);
-        s_humanSimActionCount++;
-        s_humanCorrTouchCount++;
-        s_humanSimLastAction = [NSString stringWithFormat:@"corr_loot(%.2f,%.2f)", u, v];
-    } else if (actionKind == 3) {
-        // Chạm nhẹ gần khu vực bình máu/mana (vùng an toàn phía dưới-giữa, lệch theo thuận tay)
-        float u = fminf(0.66f, fmaxf(0.34f, (p.handedness > 0 ? 0.56f : 0.44f) + (float)rolHumanRand(-0.06, 0.06)));
-        float v = fminf(0.62f, fmaxf(0.46f, 0.55f + (float)rolHumanRand(-0.045, 0.045)));
-        injectHumanTouch(u, v, @"corr_potion_tap", false);
-        s_humanSimActionCount++;
-        s_humanCorrTouchCount++;
-        s_humanSimLastAction = [NSString stringWithFormat:@"corr_pot(%.2f,%.2f)", u, v];
-    } else {
-        // Chạm chọn mục tiêu mới quanh vùng mắt nhìn trung tâm theo hướng quái
-        float len = hypotf(dirX, dirY);
-        float offX = (len > 0.01f) ? ((dirX / len) * (float)rolHumanRand(0.035, 0.105)) : (float)rolHumanRand(-0.08, 0.08);
-        float offY = (len > 0.01f) ? ((-dirY / len) * (float)rolHumanRand(0.025, 0.075)) : (float)rolHumanRand(-0.06, 0.06);
-        float u = fminf(0.72f, fmaxf(0.28f, 0.50f + offX + (float)rolHumanRand(-0.03, 0.03)));
-        float v = fminf(0.58f, fmaxf(0.32f, 0.46f + offY + (float)rolHumanRand(-0.03, 0.03)));
-        injectHumanTouch(u, v, @"corr_target_tap", false);
-        s_humanSimActionCount++;
-        s_humanCorrTouchCount++;
-        s_humanSimLastAction = [NSString stringWithFormat:@"corr_tgt(%.2f,%.2f)", u, v];
-    }
+    // Vô hiệu hóa bơm chạm giả lập trong lúc đánh quái/di chuyển/cộng điểm để tránh crash UIKit/Unity.
+    (void)actionKind; (void)dirX; (void)dirY;
+    return;
 }
 
 // ==============================================================================
@@ -25134,7 +24802,7 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         _lblActiveRouteBanner = [[UILabel alloc] initWithFrame:CGRectMake(8, 3, w - 36, 13)];
         _lblActiveRouteBanner.font = [UIFont boldSystemFontOfSize:8.5];
         _lblActiveRouteBanner.textColor = [UIColor colorWithRed:0.10 green:0.32 blue:0.68 alpha:1.0];
-        _lblActiveRouteBanner.text = @"🗺️ TẠO / SỬA LỘ TRÌNH THEO CLASS & LEVEL (Chọn Class trước):";
+        _lblActiveRouteBanner.text = @"🗺️ TẠO / QUẢN LÝ LỘ TRÌNH THEO CLASS (Chọn chạy ở tab Điều khiển):";
         [editorCard addSubview:_lblActiveRouteBanner];
 
         CGFloat ecW = w - 20;
@@ -26968,29 +26636,30 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         @"waypoints": [_editorPins copy]
     };
 
-    NSInteger existingIdx = -1;
-    for (NSInteger i = 0; i < (NSInteger)cfg.customSavedRoutes.count; i++) {
-        if ([cfg.customSavedRoutes[i][@"id"] isEqualToString:rId]) {
-            existingIdx = i;
-            break;
+    @synchronized(cfg) {
+        NSInteger existingIdx = -1;
+        for (NSInteger i = 0; i < (NSInteger)cfg.customSavedRoutes.count; i++) {
+            if ([cfg.customSavedRoutes[i][@"id"] isEqualToString:rId]) {
+                existingIdx = i;
+                break;
+            }
         }
+        if (existingIdx >= 0) {
+            cfg.customSavedRoutes[existingIdx] = routeDict;
+        } else {
+            [cfg.customSavedRoutes addObject:routeDict];
+        }
+        // Sắp xếp danh sách lộ trình theo min_level tăng dần
+        [cfg.customSavedRoutes sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            int la = a[@"min_level"] ? [a[@"min_level"] intValue] : 9999;
+            int lb = b[@"min_level"] ? [b[@"min_level"] intValue] : 9999;
+            if (la != lb) return (la < lb) ? NSOrderedAscending : NSOrderedDescending;
+            int ma = a[@"max_level"] ? [a[@"max_level"] intValue] : 9999;
+            int mb = b[@"max_level"] ? [b[@"max_level"] intValue] : 9999;
+            return (ma < mb) ? NSOrderedAscending : ((ma > mb) ? NSOrderedDescending : NSOrderedSame);
+        }];
+        savePersistentCustomRoutes(cfg.customSavedRoutes);
     }
-    if (existingIdx >= 0) {
-        cfg.customSavedRoutes[existingIdx] = routeDict;
-    } else {
-        [cfg.customSavedRoutes addObject:routeDict];
-    }
-    // Sắp xếp danh sách lộ trình theo min_level tăng dần
-    [cfg.customSavedRoutes sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        int la = a[@"min_level"] ? [a[@"min_level"] intValue] : 9999;
-        int lb = b[@"min_level"] ? [b[@"min_level"] intValue] : 9999;
-        if (la != lb) return (la < lb) ? NSOrderedAscending : NSOrderedDescending;
-        int ma = a[@"max_level"] ? [a[@"max_level"] intValue] : 9999;
-        int mb = b[@"max_level"] ? [b[@"max_level"] intValue] : 9999;
-        return (ma < mb) ? NSOrderedAscending : ((ma > mb) ? NSOrderedDescending : NSOrderedSame);
-    }];
-
-    savePersistentCustomRoutes(cfg.customSavedRoutes);
     [cfg save];
     _editingRouteId = rId;
     [self refreshRouteEditorUI];
@@ -27060,8 +26729,9 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
             : [UIColor colorWithRed:0.86 green:0.89 blue:0.93 alpha:1.0].CGColor;
         [_savedRoutesListScroll addSubview:row];
 
-        CGFloat btnRunW = 48.0, btnEditW = 44.0, btnDelW = 28.0;
-        CGFloat lblW = row.bounds.size.width - btnRunW - btnEditW - btnDelW - 18.0;
+        // Tab Lộ trình & Tuần tra chỉ dùng để TẠO / SỬA / XÓA lộ trình theo Class; việc chọn chạy Auto/Thủ công quyết định tại tab Điều khiển!
+        CGFloat btnEditW = 54.0, btnDelW = 30.0;
+        CGFloat lblW = row.bounds.size.width - btnEditW - btnDelW - 16.0;
 
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(6, 2, lblW, rowH - 6)];
         lbl.font = [UIFont boldSystemFontOfSize:8.0];
@@ -27070,18 +26740,6 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [row addSubview:lbl];
 
         CGFloat bx = lblW + 8.0;
-        UIButton *btnRun = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnRun.frame = CGRectMake(bx, 2, btnRunW, rowH - 6);
-        btnRun.backgroundColor = [UIColor colorWithRed:0.12 green:0.58 blue:0.34 alpha:1.0];
-        btnRun.layer.cornerRadius = 3.5;
-        [btnRun setTitle:@"▶ Chạy" forState:UIControlStateNormal];
-        [btnRun setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        btnRun.titleLabel.font = [UIFont boldSystemFontOfSize:7.5];
-        btnRun.tag = realIdx;
-        [btnRun addTarget:self action:@selector(savedRouteRowRunTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [row addSubview:btnRun];
-        bx += btnRunW + 3.0;
-
         UIButton *btnEdit = [UIButton buttonWithType:UIButtonTypeSystem];
         btnEdit.frame = CGRectMake(bx, 2, btnEditW, rowH - 6);
         btnEdit.backgroundColor = [UIColor colorWithRed:0.18 green:0.45 blue:0.85 alpha:1.0];
@@ -27150,12 +26808,14 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)savedRouteRowDeleteTapped:(UIButton *)btn {
     ROLSettings *cfg = [ROLSettings shared];
     NSInteger idx = btn.tag;
-    if (idx < 0 || idx >= (NSInteger)cfg.customSavedRoutes.count) return;
-    NSString *rId = cfg.customSavedRoutes[idx][@"id"];
-    [cfg.customSavedRoutes removeObjectAtIndex:idx];
-    if ([cfg.activeSavedRouteId isEqualToString:rId]) cfg.activeSavedRouteId = @"";
-    if ([_editingRouteId isEqualToString:rId]) _editingRouteId = nil;
-    savePersistentCustomRoutes(cfg.customSavedRoutes);
+    @synchronized(cfg) {
+        if (idx < 0 || idx >= (NSInteger)cfg.customSavedRoutes.count) return;
+        NSString *rId = cfg.customSavedRoutes[idx][@"id"];
+        [cfg.customSavedRoutes removeObjectAtIndex:idx];
+        if ([cfg.activeSavedRouteId isEqualToString:rId]) cfg.activeSavedRouteId = @"";
+        if ([_editingRouteId isEqualToString:rId]) _editingRouteId = nil;
+        savePersistentCustomRoutes(cfg.customSavedRoutes);
+    }
     [cfg save];
     [self refreshRouteEditorUI];
     [self rebuildSavedRoutesListUI];
@@ -28128,16 +27788,21 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [_btnRecordRoutePatrol setTitle:@"🔴 BẮT ĐẦU GHI LỘ TRÌNH" forState:UIControlStateNormal];
         _btnRecordRoutePatrol.backgroundColor = [UIColor colorWithRed:0.80 green:0.20 blue:0.20 alpha:1.0];
         
-        // Tìm tên route đang active
+        // Tìm tên route đang active (an toàn đa luồng)
         NSDictionary *actRoute = nil;
+        NSArray *routesSnapUI = nil;
+        @synchronized(cfg) {
+            routesSnapUI = [cfg.customSavedRoutes copy];
+        }
         if (cfg.activeSavedRouteId && cfg.activeSavedRouteId.length > 0) {
-            for (NSDictionary *r in cfg.customSavedRoutes) {
-                if ([r[@"id"] isEqualToString:cfg.activeSavedRouteId]) {
+            for (NSDictionary *r in routesSnapUI) {
+                if ([r isKindOfClass:[NSDictionary class]] && [r[@"id"] isEqualToString:cfg.activeSavedRouteId]) {
                     actRoute = r;
                     break;
                 }
             }
         }
+        NSString *heroClsBanner = rolDetectHeroClassCode(cfg) ?: @"?";
         if (_segRouteSelectMode) {
             _segRouteSelectMode.selectedSegmentIndex = cfg.autoSelectRouteByLevel ? 0 : 1;
         }
@@ -28147,16 +27812,17 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         if (actRoute) {
             NSString *disp = rolFormatSavedRouteDisplayTitle(actRoute);
             if (_lblActiveRouteBanner) {
-                _lblActiveRouteBanner.text = [NSString stringWithFormat:@"🗺️ Đang chạy: %@ (%@)", disp, cfg.autoSelectRouteByLevel ? @"Auto Lv" : @"Thủ công"];
+                _lblActiveRouteBanner.text = [NSString stringWithFormat:@"🗺️ Đang chạy (%@ - %@): %@",
+                                              cfg.autoSelectRouteByLevel ? @"Auto Class+Lv" : @"Thủ công", heroClsBanner, disp];
                 _lblActiveRouteBanner.textColor = [UIColor colorWithRed:0.10 green:0.55 blue:0.25 alpha:1.0];
             }
             [_btnSelectSavedRoute setTitle:[NSString stringWithFormat:@"🗺️ %@ ▾", disp] forState:UIControlStateNormal];
         } else {
             if (_lblActiveRouteBanner) {
-                _lblActiveRouteBanner.text = @"🗺️ TẠO / SỬA LỘ TRÌNH THEO LEVEL (Tự chọn cổng Warp gần nhất):";
+                _lblActiveRouteBanner.text = @"🗺️ TẠO / QUẢN LÝ LỘ TRÌNH THEO CLASS (Chọn chạy ở tab Điều khiển):";
                 _lblActiveRouteBanner.textColor = [UIColor colorWithRed:0.10 green:0.32 blue:0.68 alpha:1.0];
             }
-            [_btnSelectSavedRoute setTitle:(cfg.autoSelectRouteByLevel ? @"🗺️ Auto Lv ▾" : @"🗺️ Chọn LT ▾") forState:UIControlStateNormal];
+            [_btnSelectSavedRoute setTitle:(cfg.autoSelectRouteByLevel ? [NSString stringWithFormat:@"🤖 Auto [%@] ▾", heroClsBanner] : @"🗺️ Chọn LT ▾") forState:UIControlStateNormal];
         }
     }
 }
@@ -28924,7 +28590,7 @@ static void (*orig_UIWindow_sendEvent)(id self, SEL _cmd, UIEvent *event) = NULL
 static void updateFloatingBallManualOrAutoUI(bool isRunning, bool isManual) {
     int mode = (isRunning && !isManual) ? 1 : 0;
     static int s_lastUiBallMode = -1;
-    NSString *wantText = (mode == 1) ? @"ROL\nAUTO" : @"TAY\n(MAN)";
+    NSString *wantText = (mode == 1) ? @"ROL\nAUTO" : @"STOP\nAUTO";
     if ([NSThread isMainThread]) {
         s_lastUiBallMode = mode;
         if (!g_floatingBall || !g_floatingBall.titleLabel) return;
@@ -28936,8 +28602,8 @@ static void updateFloatingBallManualOrAutoUI(bool isRunning, bool isManual) {
         }
         return;
     }
-    if (s_lastUiBallMode == mode && g_floatingBall && g_floatingBall.titleLabel &&
-        [g_floatingBall.titleLabel.text isEqualToString:wantText]) {
+    // TUYỆT ĐỐI KHÔNG đọc UIKit (titleLabel.text) từ luồng Unity Engine! Chỉ so sánh biến nguyên s_lastUiBallMode.
+    if (s_lastUiBallMode == mode) {
         return;
     }
     s_lastUiBallMode = mode;
@@ -29739,6 +29405,13 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
 }
 
 static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cfg, NSTimeInterval now) {
+    // Tắt giả lập thao tác màn hình tự động (camera/touch) để tránh xung đột với thao tác tay & tránh crash Unity/UIKit.
+    (void)bootstrap; (void)cfg; (void)now;
+    s_camGlideActive = false;
+    return;
+}
+
+static void unused_maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cfg, NSTimeInterval now) {
     if (!bootstrap || !cfg || !cfg.isBotRunning) return;
     if (isUserManuallyInteracting()) {
         s_camGlideActive = false;
@@ -30595,6 +30268,8 @@ static void hook_GameBootstrap_Update(void *self) {
     if (s_nextDynamicInterval < 0.055) s_nextDynamicInterval = 0.055;
     
     @autoreleasepool {
+    try {
+    @try {
     ROLSettings *cfg = [ROLSettings shared];
     
     if (g_remoteCmdDpadStepX != 0 || g_remoteCmdDpadStepY != 0) {
@@ -30868,20 +30543,11 @@ static void hook_GameBootstrap_Update(void *self) {
             if (!cfg.enableMuHelper) cfg.enableMuHelper = YES;
         }
 
-        // Tự động cache bản đồ đi được (walkability grid 128x128) mỗi khi vào map mới để mở Map Ghim Điểm luôn hiện địa hình thật!
-        static int s_lastCachedWalkGridMap = -999;
-        static NSTimeInterval s_lastCachedWalkGridAt = 0;
-        int curMapForGrid = getCurrentMapIndex(self);
-        if (curMapForGrid >= 0 && curMapForGrid != s_lastCachedWalkGridMap && (now - s_lastWarpTime >= 3.5) && (now - s_lastCachedWalkGridAt >= 5.0)) {
-            s_lastCachedWalkGridMap = curMapForGrid;
-            s_lastCachedWalkGridAt = now;
-            uint8_t tmpGrid[128 * 128];
-            rolCaptureAndCacheWalkGrid(self, curMapForGrid, tmpGrid);
-        }
+        // Walkability grid sẽ được nạp/quét tự động khi mở Bản đồ 2D (tránh quét 16,384 ô đồng bộ trên luồng Unity gây đơ/crash game!).
 
         // LỘ TRÌNH TỰ ĐỘNG THĂNG TIẾN BÃI QUÁI TỐC ĐỘ CAO (LEVEL SPEED ROADMAP):
-        // Ưu tiên 1: Nếu đang bật "Auto chọn lộ trình" và có lộ trình đã lưu khớp khoảng Level -> tự áp dụng lộ trình đó!
-        // Nếu đang ở chế độ "Chọn thủ công" -> giữ nguyên lộ trình người dùng đã chọn, không bị ghi đè bởi preset mặc định!
+        // Ưu tiên 1: Nếu đang bật "Auto chọn lộ trình" và có lộ trình đã lưu khớp Class + Level -> tự áp dụng lộ trình đó!
+        // Nếu đang ở chế độ "Chọn thủ công" -> giữ nguyên lộ trình người dùng đã chọn ở tab Điều khiển!
         bool busyWithNpcOrVaultProg = (g_botState == ROLBotStateGoingToNPC || g_botState == ROLBotStateBuyingSupplies ||
                                        g_botState == ROLBotStateGoingToGearShop || g_botState == ROLBotStateBuyingGear ||
                                        g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
@@ -30889,11 +30555,21 @@ static void hook_GameBootstrap_Update(void *self) {
         bool manualMapHoldActive = (s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil);
         bool handledByCustomRouteMode = false;
         if (!s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isBotRunning && cfg.heroLevel > 0) {
-            if (rolEnsureActiveRouteApplied(cfg, YES)) {
-                handledByCustomRouteMode = true;
-            } else if (!cfg.autoSelectRouteByLevel && cfg.activeSavedRouteId.length > 0) {
-                handledByCustomRouteMode = true;
+            static NSTimeInterval s_lastRouteEnsureCheckAt = 0;
+            static int s_lastRouteEnsureLv = -1;
+            static BOOL s_lastRouteEnsureHandled = NO;
+            if (s_lastRouteEnsureLv != (int)cfg.heroLevel || (now - s_lastRouteEnsureCheckAt >= 1.5)) {
+                s_lastRouteEnsureLv = (int)cfg.heroLevel;
+                s_lastRouteEnsureCheckAt = now;
+                if (rolEnsureActiveRouteApplied(cfg, YES)) {
+                    s_lastRouteEnsureHandled = YES;
+                } else if (!cfg.autoSelectRouteByLevel && cfg.activeSavedRouteId.length > 0) {
+                    s_lastRouteEnsureHandled = YES;
+                } else {
+                    s_lastRouteEnsureHandled = NO;
+                }
             }
+            handledByCustomRouteMode = s_lastRouteEnsureHandled;
         }
         if (!handledByCustomRouteMode && !manualMapHoldActive && !s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) && (cfg.combatMode == 2 || cfg.farmerModeEnabled || cfg.heroLevel <= 149 || isDkAutoBuild(cfg)) && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
             static int s_lastProgressionPreset = -1;
@@ -31255,9 +30931,11 @@ static void hook_GameBootstrap_Update(void *self) {
                 s_nextHpDrinkCooldown = rolHumanRand(0.42, 0.78);
                 ROL_Log(@"[ROLAuto Potion] HP tụt (%.1f%%, %d/%d) -> TỰ ĐỘNG UỐNG BÌNH MÁU!", curHpPct, s_heroCurHp, s_heroMaxHp);
                 if (GameBootstrap_HelperDrinkHpPotion) {
-                    @try {
-                        GameBootstrap_HelperDrinkHpPotion(self);
-                    } @catch (id ex) {}
+                    try {
+                        @try {
+                            GameBootstrap_HelperDrinkHpPotion(self);
+                        } @catch (id ex) {}
+                    } catch (...) {}
                 }
             }
         }
@@ -31275,10 +30953,12 @@ static void hook_GameBootstrap_Update(void *self) {
                     s_nextMpDrinkThreshold = (float)rolHumanRand(42.0, 54.0);
                 }
                 s_nextMpDrinkCooldown = rolHumanRand(0.50, 0.92);
-                @try {
-                    if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-                    else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
-                } @catch (id ex) {}
+                try {
+                    @try {
+                        if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
+                        else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
+                    } @catch (id ex) {}
+                } catch (...) {}
             }
         }
     }
@@ -32549,7 +32229,9 @@ static void hook_GameBootstrap_Update(void *self) {
                     int remMpP = getRemainingMpCount(self);
                     ROL_Log(@"[ROLAuto SupplyLive] 🛒 Phát hiện hết tiếp tế ngoài bãi (HP=%d [buy=%d], MP=%d [buy=%d]) -> Tự động về NPC mua ngay!",
                             remHpP, cfg.buyHp, remMpP, cfg.buyMp);
-                    if (BatterySaver_Exit) BatterySaver_Exit();
+                    if (BatterySaver_Exit && BatterySaver_get_Active && BatterySaver_get_Active()) {
+                        try { @try { BatterySaver_Exit(); } @catch (id ex) {} } catch (...) {}
+                    }
                     s_batterySaverAutoEntered = false;
                     s_farmingStartTime = 0;
                     beginGoingToSupplyNpc(self, cfg, now, nil);
@@ -33592,31 +33274,8 @@ run_main_fsm:
                 }
             }
 
-            // Đã tối ưu hóa loại bỏ Micro-Break dừng bước đột ngột để nhân vật di chuyển 100% mượt mà, không giật cục.
-
-            // ==============================================================================
-            // 1. TỰ ĐỘNG UỐNG MÁU & MANA BẢO VỆ MẠNG SỐNG (NGƯỠNG ĐỘNG MỖI LẦN UỐNG THEO NGÀY & CÁ TÍNH)
-            // ==============================================================================
-            @try {
-                ROLHumanPersona farmPotP = getHumanPersona(cfg);
-                static float s_dynFarmHpThresh = 0.0f;
-                static float s_dynFarmMpThresh = 0.0f;
-                if (s_dynFarmHpThresh <= 1.0f) {
-                    s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.5, 4.5)));
-                }
-                if (s_dynFarmMpThresh <= 1.0f) {
-                    s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-5.5, 5.5)));
-                }
-                if (getHeroHpPercent() < s_dynFarmHpThresh) {
-                    if (GameBootstrap_HelperDrinkHpPotion) GameBootstrap_HelperDrinkHpPotion(self);
-                    s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.8, 4.8)));
-                }
-                if (getHeroMpPercent() < s_dynFarmMpThresh) {
-                    if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-                    else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
-                    s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-6.0, 6.0)));
-                }
-            } @catch (id ex) {}
+            // Đã tối ưu hóa loại bỏ Micro-Break dừng bước đột ngột và bỏ block uống máu/mana trùng lặp không cooldown tại đây
+            // (đã có bộ uống máu/mana toàn cục an toàn có cooldown + kiểm tra số bình ở đầu hook_GameBootstrap_Update).
 
             // ==============================================================================
             // 2. BẢO VỆ PHÁT HIỆN TỬ VONG / HỒI SINH VỀ LÀNG (ÁP DỤNG MỌI CHẾ ĐỘ CHIẾN ĐẤU)
@@ -33961,7 +33620,11 @@ run_main_fsm:
                 // - THỜI GIAN QUAN SÁT TỰ NHIÊN (1.0s - 3.2s)
                 // ==============================================================================
 
-                int numWps = (int)cfg.customPatrolWaypoints.count;
+                NSArray<NSValue *> *wpsSnap = nil;
+                @synchronized(cfg) {
+                    wpsSnap = [cfg.customPatrolWaypoints copy];
+                }
+                int numWps = (int)wpsSnap.count;
                 if (numWps == 0) {
                     ensureHelperRunning(self);
                     g_statusText = @"⚠️ Chưa có trạm tuần tra! Bấm '➕ THÊM ĐIỂM' trong tab TUẦN TRA";
@@ -33974,7 +33637,7 @@ run_main_fsm:
                 int bMinX = 9999, bMaxX = -9999, bMinY = 9999, bMaxY = -9999;
                 for (int w = 0; w < numWps; w++) {
                     TileCoord pt;
-                    [cfg.customPatrolWaypoints[w] getValue:&pt];
+                    [wpsSnap[w] getValue:&pt];
                     if (pt.x < bMinX) bMinX = pt.x;
                     if (pt.x > bMaxX) bMaxX = pt.x;
                     if (pt.y < bMinY) bMinY = pt.y;
@@ -34009,7 +33672,7 @@ run_main_fsm:
                 // 2. KHỞI TẠO HOẶC TỰ ĐỘNG NỐI TRẠM TUẦN TRA MỚI (CHẠY LIÊN TỤC MƯỢT MÀ KHÔNG DỪNG ĐỨNG IM)
                 if (s_humanActiveTarget.x <= 0 || s_humanActiveTarget.y <= 0) {
                     TileCoord baseWp;
-                    [cfg.customPatrolWaypoints[s_patrolStationIdx % numWps] getValue:&baseWp];
+                    [wpsSnap[s_patrolStationIdx % numWps] getValue:&baseWp];
                     if (isNarrowBridgeTile(baseWp)) {
                         s_humanActiveTarget = SafeAStar::snapToWalkable(self, baseWp);
                     } else {
@@ -34034,7 +33697,7 @@ run_main_fsm:
                 if (isFastMazeSweep && now >= s_mazeForwardCruiseUntil && s_mazeStationEnteredAt > 0 && (now - s_mazeStationEnteredAt >= 20.0)) {
                     advancePatrolStationIndex(cfg, numWps);
                     TileCoord sweepWp;
-                    [cfg.customPatrolWaypoints[s_patrolStationIdx % numWps] getValue:&sweepWp];
+                    [wpsSnap[s_patrolStationIdx % numWps] getValue:&sweepWp];
                     s_humanActiveTarget = isNarrowBridgeTile(sweepWp)
                         ? SafeAStar::snapToWalkable(self, sweepWp)
                         : pickSafeJitterTile(sweepWp, 1);
@@ -34280,7 +33943,7 @@ run_main_fsm:
                     }
                     advancePatrolStationIndex(cfg, numWps);
                     TileCoord nextWp;
-                    [cfg.customPatrolWaypoints[s_patrolStationIdx % numWps] getValue:&nextWp];
+                    [wpsSnap[s_patrolStationIdx % numWps] getValue:&nextWp];
                     if (!isFastMazeSweep) {
                         // Ngoài map thoáng: đôi khi ghé trực tiếp hotspot đông quái ở gần trạm
                         int curMHot = getCurrentMapIndex(self);
@@ -34348,19 +34011,25 @@ run_main_fsm:
             int distToTarget = 0;
             int maxAllowedDist = 22;
             
-            if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
+            NSArray<NSValue *> *wdWpsSnap = nil;
+            if (cfg.combatMode == 2) {
+                @synchronized(cfg) {
+                    wdWpsSnap = [cfg.customPatrolWaypoints copy];
+                }
+            }
+            if (cfg.combatMode == 2 && wdWpsSnap.count > 0) {
                 int minDistRoute = 9999;
-                int numWps = (int)cfg.customPatrolWaypoints.count;
-                [cfg.customPatrolWaypoints[0] getValue:&effectiveSpot];
+                int numWps = (int)wdWpsSnap.count;
+                [wdWpsSnap[0] getValue:&effectiveSpot];
                 for (int i = 0; i < numWps; i++) {
                     TileCoord p1;
-                    [cfg.customPatrolWaypoints[i] getValue:&p1];
+                    [wdWpsSnap[i] getValue:&p1];
                     int dSingle = abs(cfg.currentCoord.x - p1.x) + abs(cfg.currentCoord.y - p1.y);
                     if (dSingle < minDistRoute) minDistRoute = dSingle;
                     if (numWps > 1) {
                         TileCoord p2;
                         int nextIdx = (i + 1) % numWps;
-                        [cfg.customPatrolWaypoints[nextIdx] getValue:&p2];
+                        [wdWpsSnap[nextIdx] getValue:&p2];
                         int dSeg = distToSegment(cfg.currentCoord, p1, p2);
                         if (dSeg < minDistRoute) minDistRoute = dSeg;
                     }
@@ -38674,6 +38343,22 @@ run_main_fsm:
         default:
             break;
     }
+    } @catch (NSException *ex) {
+        static NSTimeInterval s_lastUpdateExLog = 0;
+        NSTimeInterval nowEx = [NSDate timeIntervalSinceReferenceDate];
+        if (nowEx - s_lastUpdateExLog >= 5.0) {
+            s_lastUpdateExLog = nowEx;
+            ROL_Log(@"[ROLAuto SafeGuard] ⚠️ Caught ObjC exception in Update: %@", ex);
+        }
+    }
+    } catch (...) {
+        static NSTimeInterval s_lastUpdateCppExLog = 0;
+        NSTimeInterval nowCppEx = [NSDate timeIntervalSinceReferenceDate];
+        if (nowCppEx - s_lastUpdateCppExLog >= 5.0) {
+            s_lastUpdateCppExLog = nowCppEx;
+            ROL_Log(@"[ROLAuto SafeGuard] ⚠️ Caught C++/IL2CPP exception in Update (prevented app crash)!");
+        }
+    }
     } // @autoreleasepool
 }
 
@@ -39168,8 +38853,27 @@ static BOOL setup_game_hooks() {
     
     const MethodInfo *dkDropFilter = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperDropPassesFilter", 1);
     if (dkDropFilter && !orig_DkHelperDropFilter) {
-        ROL_SafeHook(*(void **)dkDropFilter, (void *)hook_DkHelperDropFilter,
-                     (void **)&orig_DkHelperDropFilter, "GameBootstrap.HelperDropPassesFilter");
+        bool dropParamIsMuItem = false;
+        const char *dropParamTypeName = "(unknown)";
+        if (p_il2cpp_method_get_param && p_il2cpp_type_get_name) {
+            const void *pt = p_il2cpp_method_get_param(dkDropFilter, 0);
+            if (pt) {
+                const char *tn = p_il2cpp_type_get_name(pt);
+                if (tn) {
+                    dropParamTypeName = tn;
+                    if (strstr(tn, "MuItem") != NULL && strchr(tn, '&') == NULL) {
+                        dropParamIsMuItem = true;
+                    }
+                }
+            }
+        }
+        if (dropParamIsMuItem) {
+            ROL_SafeHook(*(void **)dkDropFilter, (void *)hook_DkHelperDropFilter,
+                         (void **)&orig_DkHelperDropFilter, "GameBootstrap.HelperDropPassesFilter");
+            ROL_Log(@"[ROLAuto] Hooked HelperDropPassesFilter (param0=%s)", dropParamTypeName);
+        } else {
+            ROL_Log(@"[ROLAuto] ⚠️ Skipped HelperDropPassesFilter hook for stability (param0=%s != MuItem)", dropParamTypeName);
+        }
     }
     const MethodInfo *dkTryLoot = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperTryLoot", 0);
     if (dkTryLoot && orig_DkHelperDropFilter && !orig_DkHelperTryLoot) {
@@ -39288,18 +38992,19 @@ static BOOL setup_game_hooks() {
             GameBootstrap_NearestWalkable = (TileCoord (*)(void *, int, int))(*(void **)bInfo);
             ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.NearestWalkable: %p", GameBootstrap_NearestWalkable);
         }
-        // FIX v160: KHÔNG fallback CheckMana / ManaShort dạng 0 tham số vì bản game này chúng nhận tham số (gọi 0 tham số gây IL2CPP exception!)
-        if (strcmp(mName, "TryDrinkManaPotion") == 0 && !GameBootstrap_TryDrinkManaPotion) {
+        // FIX v160/muhelper8: CHỈ fallback đúng số tham số (gọi sai param count gây IL2CPP exception / crash app!)
+        uint32_t bParamCount = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(bInfo) : 99;
+        if (strcmp(mName, "TryDrinkManaPotion") == 0 && bParamCount == 0 && !GameBootstrap_TryDrinkManaPotion) {
             GameBootstrap_TryDrinkManaPotion = (bool (*)(void *))(*(void **)bInfo);
-            ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.TryDrinkManaPotion: %p", GameBootstrap_TryDrinkManaPotion);
+            ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.TryDrinkManaPotion(0): %p", GameBootstrap_TryDrinkManaPotion);
         }
-        if (strcmp(mName, "HelperDrinkMpPotion") == 0 && !GameBootstrap_HelperDrinkMpPotion) {
+        if (strcmp(mName, "HelperDrinkMpPotion") == 0 && bParamCount <= 1 && !GameBootstrap_HelperDrinkMpPotion) {
             GameBootstrap_HelperDrinkMpPotion = (void (*)(void *, int))(*(void **)bInfo);
-            ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.HelperDrinkMpPotion: %p", GameBootstrap_HelperDrinkMpPotion);
+            ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.HelperDrinkMpPotion(%u): %p", bParamCount, GameBootstrap_HelperDrinkMpPotion);
         }
-        if (strcmp(mName, "HelperDrinkHpPotion") == 0 && !GameBootstrap_HelperDrinkHpPotion) {
+        if (strcmp(mName, "HelperDrinkHpPotion") == 0 && bParamCount == 0 && !GameBootstrap_HelperDrinkHpPotion) {
             GameBootstrap_HelperDrinkHpPotion = (void (*)(void *))(*(void **)bInfo);
-            ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.HelperDrinkHpPotion: %p", GameBootstrap_HelperDrinkHpPotion);
+            ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.HelperDrinkHpPotion(0): %p", GameBootstrap_HelperDrinkHpPotion);
         }
         if (strcmp(mName, "UpdateMuHelper") == 0 && !GameBootstrap_UpdateMuHelper) {
             GameBootstrap_UpdateMuHelper = (void (*)(void *))(*(void **)bInfo);
@@ -40390,6 +40095,8 @@ static BOOL setup_game_hooks() {
         s_itemClass = itemClass;
         bool isVal = p_il2cpp_class_is_valuetype ? p_il2cpp_class_is_valuetype(itemClass) : false;
         uint32_t instSize = p_il2cpp_class_instance_size ? p_il2cpp_class_instance_size(itemClass) : 0;
+        s_muItemIsValueType = isVal;
+        s_muItemInstanceSize = instSize;
         uint32_t align = 0;
         int32_t valSize = p_il2cpp_class_value_size ? p_il2cpp_class_value_size(itemClass, &align) : 0;
         ROL_Log(@"[ROLAuto] MuItem class=%p, isVal=%d, instSize=%u, valSize=%d", itemClass, isVal, instSize, valSize);

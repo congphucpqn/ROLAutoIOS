@@ -48,22 +48,29 @@ static inline NSString *rolRouteClassCodeFromDict(NSDictionary *route) {
 }
 
 static void rolMigrateSavedRoutesClassToDK(NSMutableArray<NSDictionary *> *routes) {
+    static BOOL s_didMigrateRoutesClassToDK = NO;
+    if (s_didMigrateRoutesClassToDK) return;
     if (![routes isKindOfClass:[NSMutableArray class]] || routes.count == 0) return;
-    bool changed = false;
-    for (NSUInteger i = 0; i < routes.count; i++) {
-        NSDictionary *r = routes[i];
-        if (![r isKindOfClass:[NSDictionary class]]) continue;
-        NSString *cls = r[@"class"];
-        if (![cls isKindOfClass:[NSString class]] || cls.length == 0) {
-            NSMutableDictionary *mut = [r mutableCopy];
-            mut[@"class"] = @"DK";
-            routes[i] = [mut copy];
-            changed = true;
+    ROLSettings *cfgLock = [ROLSettings shared];
+    @synchronized(cfgLock) {
+        if (s_didMigrateRoutesClassToDK) return;
+        s_didMigrateRoutesClassToDK = YES;
+        bool changed = false;
+        for (NSUInteger i = 0; i < routes.count; i++) {
+            NSDictionary *r = routes[i];
+            if (![r isKindOfClass:[NSDictionary class]]) continue;
+            NSString *cls = r[@"class"];
+            if (![cls isKindOfClass:[NSString class]] || cls.length == 0) {
+                NSMutableDictionary *mut = [r mutableCopy];
+                mut[@"class"] = @"DK";
+                routes[i] = [mut copy];
+                changed = true;
+            }
         }
-    }
-    if (changed) {
-        savePersistentCustomRoutes(routes);
-        ROL_Log(@"[ROLAuto Route] 🎭 Đã tự động chuyển các lộ trình hiện có sang class DK!");
+        if (changed) {
+            savePersistentCustomRoutes(routes);
+            ROL_Log(@"[ROLAuto Route] 🎭 Đã tự động chuyển các lộ trình hiện có sang class DK!");
+        }
     }
 }
 
@@ -247,19 +254,23 @@ static void rolResolveBestWarpForWaypoints(int mapId,
 
 // Tìm lộ trình đã lưu khớp với Class + Level hiện tại của nhân vật (ưu tiên khoảng level hẹp nhất nếu giao nhau)
 static NSDictionary *rolFindMatchingSavedRouteForLevel(ROLSettings *cfg, int level) {
-    if (!cfg || level < 0 || cfg.customSavedRoutes.count == 0) return nil;
+    if (!cfg || level < 0) return nil;
+    NSArray<NSDictionary *> *routesSnap = nil;
+    @synchronized(cfg) {
+        if (cfg.customSavedRoutes.count == 0) return nil;
+        routesSnap = [cfg.customSavedRoutes copy];
+    }
     NSString *heroCls = rolDetectHeroClassCode(cfg);
+    if (heroCls.length == 0) return nil; // Chờ nhận diện đúng Class của nhân vật để không chọn nhầm route của class khác!
     NSDictionary *bestRoute = nil;
     int bestSpan = 999999;
-    for (NSDictionary *r in cfg.customSavedRoutes) {
+    for (NSDictionary *r in routesSnap) {
         if (![r isKindOfClass:[NSDictionary class]]) continue;
         NSArray *wps = r[@"waypoints"];
         if (![wps isKindOfClass:[NSArray class]] || wps.count == 0) continue;
         if (r[@"min_level"] == nil || r[@"max_level"] == nil) continue;
-        if (heroCls.length > 0) {
-            NSString *rCls = rolRouteClassCodeFromDict(r);
-            if (![rCls isEqualToString:heroCls]) continue;
-        }
+        NSString *rCls = rolRouteClassCodeFromDict(r);
+        if (![rCls isEqualToString:heroCls]) continue;
         int minLv = [r[@"min_level"] intValue];
         int maxLv = [r[@"max_level"] intValue];
         if (maxLv < minLv) { int tmp = minLv; minLv = maxLv; maxLv = tmp; }
@@ -359,20 +370,22 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
         }
     }
 
-    s_manualMapHoldUntil = 0;
-    s_manualMapHoldMapIdx = -1;
-    cfg.activeSavedRouteId = route[@"id"] ?: @"";
-    cfg.selectedLevelPreset = -1;
-    cfg.targetMapName = bestGateName ?: rolRouteMapBaseName(mapId);
-    cfg.targetSpot = startCoord;
-    cfg.recentMarkedSpot = startCoord;
-    cfg.recentMarkedMap = cfg.targetMapName;
-    [cfg.customPatrolWaypoints removeAllObjects];
-    [cfg.customPatrolWaypoints addObjectsFromArray:parsedWps];
-    cfg.combatMode = (parsedWps.count >= 2) ? 2 : 0;
-    s_patrolStationIdx = startIdx;
-    s_humanActiveTarget = { -1, -1 };
-    g_corridorStepIdx = -1;
+    @synchronized(cfg) {
+        s_manualMapHoldUntil = 0;
+        s_manualMapHoldMapIdx = -1;
+        cfg.activeSavedRouteId = route[@"id"] ?: @"";
+        cfg.selectedLevelPreset = -1;
+        cfg.targetMapName = bestGateName ?: rolRouteMapBaseName(mapId);
+        cfg.targetSpot = startCoord;
+        cfg.recentMarkedSpot = startCoord;
+        cfg.recentMarkedMap = cfg.targetMapName;
+        [cfg.customPatrolWaypoints removeAllObjects];
+        [cfg.customPatrolWaypoints addObjectsFromArray:parsedWps];
+        cfg.combatMode = (parsedWps.count >= 2) ? 2 : 0;
+        s_patrolStationIdx = startIdx;
+        s_humanActiveTarget = { -1, -1 };
+        g_corridorStepIdx = -1;
+    }
     [cfg save];
 
     if (triggerNavAndWarp && cfg.isBotRunning) {
@@ -389,29 +402,38 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
     return YES;
 }
 
-// Đảm bảo nhân vật luôn được gán đúng lộ trình (Auto khớp Class+Level hoặc Manual đang chọn), đặc biệt sau khi về Lorencia/Noria mua HP/MP!
+// Đảm bảo nhân vật luôn được gán đúng lộ trình (Auto khớp Class+Level hoặc Manual đang chọn ở tab Điều khiển), đặc biệt sau khi về Lorencia/Noria mua HP/MP!
 static BOOL rolEnsureActiveRouteApplied(ROLSettings *cfg, BOOL triggerNavAndWarp) {
     if (!cfg) return NO;
     rolMigrateSavedRoutesClassToDK(cfg.customSavedRoutes);
     NSDictionary *targetRoute = nil;
+    NSString *curActiveId = nil;
+    NSString *curTargetMapName = nil;
+    NSUInteger curWpCount = 0;
+    @synchronized(cfg) {
+        curActiveId = [cfg.activeSavedRouteId copy];
+        curTargetMapName = [cfg.targetMapName copy];
+        curWpCount = cfg.customPatrolWaypoints.count;
+        if (!cfg.autoSelectRouteByLevel && curActiveId.length > 0) {
+            for (NSDictionary *r in cfg.customSavedRoutes) {
+                if ([r isKindOfClass:[NSDictionary class]] && [r[@"id"] isEqualToString:curActiveId]) {
+                    targetRoute = r;
+                    break;
+                }
+            }
+        }
+    }
     if (cfg.autoSelectRouteByLevel) {
         if (cfg.heroLevel > 0) {
             targetRoute = rolFindMatchingSavedRouteForLevel(cfg, (int)cfg.heroLevel);
         }
-    } else if (cfg.activeSavedRouteId.length > 0) {
-        for (NSDictionary *r in cfg.customSavedRoutes) {
-            if ([r isKindOfClass:[NSDictionary class]] && [r[@"id"] isEqualToString:cfg.activeSavedRouteId]) {
-                targetRoute = r;
-                break;
-            }
-        }
     }
     if (!targetRoute) return NO;
     int routeMapId = rolRouteMapIdFromDict(targetRoute);
-    int curTargetMapId = getMapIndexFromName(cfg.targetMapName);
+    int curTargetMapId = getMapIndexFromName(curTargetMapName);
     if (curTargetMapId == 30) curTargetMapId = 51;
-    BOOL sameId = [cfg.activeSavedRouteId isEqualToString:(targetRoute[@"id"] ?: @"")];
-    BOOL needsApply = (!sameId || curTargetMapId != routeMapId || cfg.customPatrolWaypoints.count == 0);
+    BOOL sameId = [curActiveId isEqualToString:(targetRoute[@"id"] ?: @"")];
+    BOOL needsApply = (!sameId || curTargetMapId != routeMapId || curWpCount == 0);
     if (needsApply) {
         return rolApplySavedRoute(targetRoute, cfg, triggerNavAndWarp);
     }

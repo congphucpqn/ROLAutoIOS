@@ -12,6 +12,23 @@ enum class DkWeaponTier {
     CrystalSword = 5
 };
 
+static Il2CppClass *(*s_dkObjGetClass)(void *) = nullptr;
+
+static inline bool isValidMuItemObject(void *ptr) {
+    if ((uintptr_t)ptr < 0x100000000 || s_muItemIsValueType || !s_itemClass) return false;
+    if (!s_dkObjGetClass) {
+        s_dkObjGetClass = (Il2CppClass *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_object_get_class");
+    }
+    if (s_dkObjGetClass) {
+        try {
+            if (s_dkObjGetClass(ptr) != s_itemClass) return false;
+        } catch (...) {
+            return false;
+        }
+    }
+    return true;
+}
+
 struct DkItemValue {
     uint32_t (*getter)(void *) = nullptr;
     size_t offset = 0;
@@ -21,13 +38,22 @@ struct DkItemValue {
     bool resolved() const { return getter != nullptr || offset != 0; }
 
     int read(void *item, int unavailable = -1) const {
-        if (!item) return unavailable;
+        if (!isValidMuItemObject(item)) return unavailable;
         uint32_t value = 0;
-        if (getter) {
-            @try { value = getter(item); } @catch (id ex) { return unavailable; }
-        } else if (offset) {
-            memcpy(&value, (const void *)((uintptr_t)item + offset), bytes);
-        } else {
+        try {
+            @try {
+                if (getter) {
+                    value = getter(item);
+                } else if (offset && bytes > 0 && bytes <= 4 &&
+                           (s_muItemInstanceSize == 0 || offset + (size_t)bytes <= (size_t)s_muItemInstanceSize)) {
+                    memcpy(&value, (const void *)((uintptr_t)item + offset), bytes);
+                } else {
+                    return unavailable;
+                }
+            } @catch (id ex) {
+                return unavailable;
+            }
+        } catch (...) {
             return unavailable;
         }
         if (bytes == 1) return isSigned ? (int)(int8_t)value : (uint8_t)value;
@@ -194,60 +220,67 @@ static DkWeaponTier getDkWeaponTier(int type, NSString *name) {
 
 static DkGear readDkGear(void *muItem, void *packet = nullptr) {
     DkGear item;
-    if ((uintptr_t)muItem < 0x100000000) return item;
-    uintptr_t address = (uintptr_t)muItem;
-    item.type = *(int16_t *)(address + 0x10);
-    int category = item.category(), subtype = item.subtype();
-    if (category < 0 || (category > 3 && (category < 7 || category > 11))) return item;
-    if (!isDkBuildClassGear(category, subtype)) return item;
-    NSString *name = getItemDisplayName(muItem);
-    const uint8_t *raw = packet ? (const uint8_t *)packet + 0x20 : nullptr;
-    int flags = raw ? raw[1] : *(uint8_t *)(address + 0x12);
-    int level = MuItem_GetLevel ? MuItem_GetLevel(muItem) : (flags >> 3) & 15;
-    item.itemLevel = level;
-    item.skill = MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(muItem) : (flags & 0x80) != 0;
-    item.luck = MuItem_GetHasLuckOption ? MuItem_GetHasLuckOption(muItem) : (flags & 4) != 0;
-    item.option = MuItem_GetOption3 ? MuItem_GetOption3(muItem) : (flags & 3) + ((raw && (raw[3] & 0x40)) ? 4 : 0);
-    uint8_t excellent = MuItem_GetExcellentFlags ? MuItem_GetExcellentFlags(muItem) : (raw ? raw[3] & 0x3f : 0);
-    item.excellent = excellent != 0;
-    item.str = s_dkReqStr.resolved() ? s_dkReqStr.read(muItem, *(int32_t *)(address + 0x54)) : *(int32_t *)(address + 0x54);
-    item.agi = s_dkReqAgi.resolved() ? s_dkReqAgi.read(muItem, *(int32_t *)(address + 0x58)) : *(int32_t *)(address + 0x58);
-    item.ene = s_dkReqEne.resolved() ? s_dkReqEne.read(muItem, *(int32_t *)(address + 0x5c)) : *(int32_t *)(address + 0x5c);
-    item.vit = s_dkReqVit.read(muItem, 0);
-    item.level = s_dkReqLvl.resolved() ? s_dkReqLvl.read(muItem, *(int32_t *)(address + 0x68)) : *(int32_t *)(address + 0x68);
-    item.price = s_dkBuyPrice.read(muItem, -1);
-    item.width = s_dkWidth.read(muItem, 0);
-    item.height = s_dkHeight.read(muItem, 0);
-    item.eligible = item.str >= 0 && item.agi >= 0 && item.ene >= 0 && item.vit >= 0 && item.level >= 0;
-    if (category <= 3) {
-        item.tier = getDkWeaponTier(item.type, name);
-        bool defaultTwoHands = isWeaponTwoHanded(category, subtype) || item.tier != DkWeaponTier::Starter;
-        item.twoHands = s_dkTwoHands.read(muItem, defaultTwoHands ? 1 : 0) != 0;
-        int min = s_dkMinDamage.read(muItem), max = s_dkMaxDamage.read(muItem);
-        if (min >= 0 && max >= min) item.damage = min + max;
-        item.skillId = item.skill ? s_dkWeaponSkill.read(muItem) : -1;
-    } else {
-        item.defense = s_dkDefense.read(muItem);
-    }
-    item.quality = calculateClassItemQualityScore(category, subtype, level,
-                                                   item.defense > 0 ? item.defense : 0,
-                                                   item.damage > 0 ? item.damage : 0,
-                                                   excellent, item.luck, item.option, false, @"Dark Knight");
+    if (!isValidMuItemObject(muItem)) return item;
+    try {
+        @try {
+            uintptr_t address = (uintptr_t)muItem;
+            item.type = *(int16_t *)(address + 0x10);
+            int category = item.category(), subtype = item.subtype();
+            if (category < 0 || (category > 3 && (category < 7 || category > 11))) return item;
+            if (!isDkBuildClassGear(category, subtype)) return item;
+            NSString *name = getItemDisplayName(muItem);
+            const uint8_t *raw = ((uintptr_t)packet >= 0x100000000) ? ((const uint8_t *)packet + 0x20) : nullptr;
+            int flags = raw ? raw[1] : *(uint8_t *)(address + 0x12);
+            int level = MuItem_GetLevel ? MuItem_GetLevel(muItem) : ((flags >> 3) & 15);
+            item.itemLevel = level;
+            item.skill = MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(muItem) : ((flags & 0x80) != 0);
+            item.luck = MuItem_GetHasLuckOption ? MuItem_GetHasLuckOption(muItem) : ((flags & 4) != 0);
+            item.option = MuItem_GetOption3 ? MuItem_GetOption3(muItem) : ((flags & 3) + ((raw && (raw[3] & 0x40)) ? 4 : 0));
+            uint8_t excellent = MuItem_GetExcellentFlags ? MuItem_GetExcellentFlags(muItem) : (raw ? (raw[3] & 0x3f) : 0);
+            item.excellent = excellent != 0;
+            bool safeRawReq = (s_muItemInstanceSize >= 0x6c);
+            item.str = s_dkReqStr.resolved() ? s_dkReqStr.read(muItem, safeRawReq ? *(int32_t *)(address + 0x54) : 0) : (safeRawReq ? *(int32_t *)(address + 0x54) : 0);
+            item.agi = s_dkReqAgi.resolved() ? s_dkReqAgi.read(muItem, safeRawReq ? *(int32_t *)(address + 0x58) : 0) : (safeRawReq ? *(int32_t *)(address + 0x58) : 0);
+            item.ene = s_dkReqEne.resolved() ? s_dkReqEne.read(muItem, safeRawReq ? *(int32_t *)(address + 0x5c) : 0) : (safeRawReq ? *(int32_t *)(address + 0x5c) : 0);
+            item.vit = s_dkReqVit.read(muItem, 0);
+            item.level = s_dkReqLvl.resolved() ? s_dkReqLvl.read(muItem, safeRawReq ? *(int32_t *)(address + 0x68) : 0) : (safeRawReq ? *(int32_t *)(address + 0x68) : 0);
+            item.price = s_dkBuyPrice.read(muItem, -1);
+            item.width = s_dkWidth.read(muItem, 0);
+            item.height = s_dkHeight.read(muItem, 0);
+            item.eligible = item.str >= 0 && item.agi >= 0 && item.ene >= 0 && item.vit >= 0 && item.level >= 0;
+            if (category <= 3) {
+                item.tier = getDkWeaponTier(item.type, name);
+                bool defaultTwoHands = isWeaponTwoHanded(category, subtype) || item.tier != DkWeaponTier::Starter;
+                item.twoHands = s_dkTwoHands.read(muItem, defaultTwoHands ? 1 : 0) != 0;
+                int min = s_dkMinDamage.read(muItem), max = s_dkMaxDamage.read(muItem);
+                if (min >= 0 && max >= min) item.damage = min + max;
+                item.skillId = item.skill ? s_dkWeaponSkill.read(muItem) : -1;
+            } else {
+                item.defense = s_dkDefense.read(muItem);
+            }
+            item.quality = calculateClassItemQualityScore(category, subtype, level,
+                                                           item.defense > 0 ? item.defense : 0,
+                                                           item.damage > 0 ? item.damage : 0,
+                                                           excellent, item.luck, item.option, false, @"Dark Knight");
+        } @catch (id ex) {}
+    } catch (...) {}
     return item;
 }
 
 static DkGear readDkGearPacket(void *packet) {
     int16_t type = (uintptr_t)packet >= 0x100000000 ? getItemTypeFromByteObj(packet) : -1;
     if (type < 0) return {};
-    if (MuItem_FromPacket && isCurrentThreadIl2CppAttached() &&
+    if (!s_muItemIsValueType && MuItem_FromPacket && isCurrentThreadIl2CppAttached() &&
         (type < 4 * 512 || (type >= 7 * 512 && type < 12 * 512))) {
-        @try {
-            void *muItem = MuItem_FromPacket(packet, 0);
-            if ((uintptr_t)muItem >= 0x100000000) {
-                DkGear item = readDkGear(muItem, packet);
-                if (item.type == type) return item;
-            }
-        } @catch (id ex) {}
+        try {
+            @try {
+                void *muItem = MuItem_FromPacket(packet, 0);
+                if (isValidMuItemObject(muItem)) {
+                    DkGear item = readDkGear(muItem, packet);
+                    if (item.type == type) return item;
+                }
+            } @catch (id ex) {}
+        } catch (...) {}
     }
     DkGear item;
     item.type = type;
@@ -263,7 +296,7 @@ static DkGear probeDkProgressionWeapon(void *templateByteObj, DkWeaponTier tier)
     int idx = (int)tier;
     if (idx <= 0 || idx > 5) return {};
     if (s_probed[idx]) return s_cached[idx];
-    if (!MuItem_FromPacket || !isCurrentThreadIl2CppAttached() || (uintptr_t)templateByteObj < 0x100000000) return {};
+    if (s_muItemIsValueType || !MuItem_FromPacket || !isCurrentThreadIl2CppAttached() || (uintptr_t)templateByteObj < 0x100000000) return {};
 
     static constexpr int kTierCat[6] = {0, 3, 3, 3, 2, 2};
     static constexpr int kTierSub[6] = {0, 4, 8, 9, 4, 5};
@@ -272,33 +305,35 @@ static DkGear probeDkProgressionWeapon(void *templateByteObj, DkWeaponTier tier)
     auto arrayNewFn = (void *(*)(Il2CppClass *, uintptr_t))dlsym(RTLD_DEFAULT, "il2cpp_array_new");
     if (!objClassFn || !elemClassFn || !arrayNewFn) return {};
 
-    Il2CppClass *arrCls = objClassFn(templateByteObj);
-    Il2CppClass *elemCls = arrCls ? elemClassFn(arrCls) : nullptr;
-    if (!elemCls) return {};
-    void *probeArr = arrayNewFn(elemCls, 12);
-    if ((uintptr_t)probeArr < 0x100000000) return {};
-
-    int cat = kTierCat[idx], sub = kTierSub[idx];
-    uint8_t *raw = (uint8_t *)((uintptr_t)probeArr + 0x20);
-    memset(raw, 0, 12);
-    raw[0] = (uint8_t)(sub & 0xFF);
-    raw[1] = 0x80; // Skill bit, +0
-    raw[2] = 255;  // Full durability
-    raw[3] = (uint8_t)(((sub >> 8) & 1) << 7);
-    raw[5] = (uint8_t)((cat & 0x0F) << 4);
-
     s_probed[idx] = true;
-    @try {
-        void *muItem = MuItem_FromPacket(probeArr, 0);
-        if ((uintptr_t)muItem >= 0x100000000) {
-            DkGear probed = readDkGear(muItem, probeArr);
-            if (probed.eligible && probed.tier == tier) {
-                s_cached[idx] = probed;
-                ROL_Log(@"[ROL DK Farmer] Probed weapon tier=%d (%d:%d): reqStr=%d reqAgi=%d reqVit=%d reqEne=%d reqLvl=%d dmg=%d 2H=%d",
-                        idx, cat, sub, probed.str, probed.agi, probed.vit, probed.ene, probed.level, probed.damage, (int)probed.twoHands);
+    try {
+        @try {
+            Il2CppClass *arrCls = objClassFn(templateByteObj);
+            Il2CppClass *elemCls = arrCls ? elemClassFn(arrCls) : nullptr;
+            if (!elemCls) return {};
+            void *probeArr = arrayNewFn(elemCls, 32);
+            if ((uintptr_t)probeArr < 0x100000000) return {};
+
+            int cat = kTierCat[idx], sub = kTierSub[idx];
+            uint8_t *raw = (uint8_t *)((uintptr_t)probeArr + 0x20);
+            memset(raw, 0, 32);
+            raw[0] = (uint8_t)(sub & 0xFF);
+            raw[1] = 0x80; // Skill bit, +0
+            raw[2] = 255;  // Full durability
+            raw[3] = (uint8_t)(((sub >> 8) & 1) << 7);
+            raw[5] = (uint8_t)((cat & 0x0F) << 4);
+
+            void *muItem = MuItem_FromPacket(probeArr, 0);
+            if (isValidMuItemObject(muItem)) {
+                DkGear probed = readDkGear(muItem, probeArr);
+                if (probed.eligible && probed.tier == tier) {
+                    s_cached[idx] = probed;
+                    ROL_Log(@"[ROL DK Farmer] Probed weapon tier=%d (%d:%d): reqStr=%d reqAgi=%d reqVit=%d reqEne=%d reqLvl=%d dmg=%d 2H=%d",
+                            idx, cat, sub, probed.str, probed.agi, probed.vit, probed.ene, probed.level, probed.damage, (int)probed.twoHands);
+                }
             }
-        }
-    } @catch (id ex) {}
+        } @catch (id ex) {}
+    } catch (...) {}
     return s_cached[idx];
 }
 
@@ -424,15 +459,17 @@ static int findDkEmptyPShop1x1Slot(void *login) {
         } else if (cat == 12 && (sub <= 6 || (sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53))) {
             w = 4; h = 3;
         }
-        if (MuItem_FromPacket && isCurrentThreadIl2CppAttached() && s_dkWidth.resolved() && s_dkHeight.resolved()) {
-            @try {
-                void *mu = MuItem_FromPacket(item, 0);
-                if ((uintptr_t)mu >= 0x100000000) {
-                    int mw = s_dkWidth.read(mu, 0), mh = s_dkHeight.read(mu, 0);
-                    if (mw >= 1 && mw <= 4) w = mw;
-                    if (mh >= 1 && mh <= 4) h = mh;
-                }
-            } @catch (id ex) {}
+        if (!s_muItemIsValueType && MuItem_FromPacket && isCurrentThreadIl2CppAttached() && s_dkWidth.resolved() && s_dkHeight.resolved()) {
+            try {
+                @try {
+                    void *mu = MuItem_FromPacket(item, 0);
+                    if (isValidMuItemObject(mu)) {
+                        int mw = s_dkWidth.read(mu, 0), mh = s_dkHeight.read(mu, 0);
+                        if (mw >= 1 && mw <= 4) w = mw;
+                        if (mh >= 1 && mh <= 4) h = mh;
+                    }
+                } @catch (id ex) {}
+            } catch (...) {}
         }
         for (int dr = 0; dr < h && r + dr < 4; ++dr) {
             for (int dc = 0; dc < w && c + dc < 8; ++dc) {
@@ -1513,7 +1550,7 @@ static void hook_DkHelperTryLoot(void *self, const void *method) {
     uintptr_t helper = (self && g_offset_helperConfig) ? *(uintptr_t *)((uintptr_t)self + g_offset_helperConfig) : 0;
     if (!cfg.isBotRunning || !isDkAutoBuild(cfg) || helper < 0x100000000 ||
         !g_off_hlp_pickSelected || !g_off_hlp_pickNear) {
-        orig_DkHelperTryLoot(self, method);
+        if (orig_DkHelperTryLoot) orig_DkHelperTryLoot(self, method);
         return;
     }
 
@@ -1523,57 +1560,62 @@ static void hook_DkHelperTryLoot(void *self, const void *method) {
     uint8_t savedNearby = *nearby, savedSelected = *selected, savedMoney = money ? *money : 0;
     *nearby = 0;
     *selected = 1;
-    if (money && (cfg.lootZen || savedNearby || dkBuildNeedsShopOrQuestZen(getLoginClient(self), cfg))) {
-        *money = 1;
-    }
-    @try {
-        orig_DkHelperTryLoot(self, method);
-    } @finally {
-        *nearby = savedNearby;
-        *selected = savedSelected;
-        if (money) *money = savedMoney;
-    }
+    try {
+        @try {
+            if (money && (cfg.lootZen || savedNearby || dkBuildNeedsShopOrQuestZen(getLoginClient(self), cfg))) {
+                *money = 1;
+            }
+            if (orig_DkHelperTryLoot) orig_DkHelperTryLoot(self, method);
+        } @catch (id ex) {}
+    } catch (...) {}
+    *nearby = savedNearby;
+    *selected = savedSelected;
+    if (money) *money = savedMoney;
 }
 
 static bool hook_DkHelperDropFilter(void *self, void *item, const void *method) {
-    ROLSettings *cfg = [ROLSettings shared];
-    if (cfg.isBotRunning && isDkAutoBuild(cfg) && (uintptr_t)item >= 0x100000000) {
-        int type = *(int16_t *)((uintptr_t)item + 0x10);
-        void *login = getLoginClient(self);
-        // Satan: loot unlimited.
-        if (type == 13 * 512 + 1) return true;
-        DkInventory inventory(login, cfg);
-        // Horn of Uniria: loot and maintain up to 5 total (bag + Personal Shop).
-        if (type == 13 * 512 + 2) {
-            return inventory.items && (countDkBuildBagItem(inventory, type) + countDkPShopItem(login, type, false)) < 5;
-        }
-        // Orb of Impale (12:13) and Orb of Death Stab (12:19): loot if unlearned and not already in bag.
-        if (type == 12 * 512 + 13 || type == 12 * 512 + 19) {
-            return isUnlearnedOrbWantedByHero(self, login, 12, type % 512, nil, cfg, -1, nullptr);
-        }
-        // Class evolution quest items: Scroll of Emperor (14:23), Broken Sword (14:24).
-        if (type == 14 * 512 + 23 || type == 14 * 512 + 24) {
-            if (isHeroClassEvolved(s_lastKnownHeroClass)) return false;
-            if (type == 14 * 512 + 23 && s_q150Phase >= 2) return false;
-            return inventory.items && !countDkBuildBagItem(inventory, type);
-        }
-        // Better DK weapons & armor (compare against best of equipped + bag so we don't hoard duplicates).
-        if (inventory.items && type >= 0 && (type < 4 * 512 || (type >= 7 * 512 && type < 12 * 512))) {
-            DkGear drop = readDkGear(item);
-            if (inventory.canPlan(drop)) {
-                DkOwnedGearSummary owned(inventory);
-                if (drop.kriss() && owned.wantsGroup(0)) return true;
-                if (drop.mainWeapon() && isBetterDkWeapon(drop, owned.bestWeapon) &&
-                    (drop.tier != DkWeaponTier::Starter || drop.excellent || inventory.canEquip(drop))) {
-                    return true;
+    try {
+        @try {
+            ROLSettings *cfg = [ROLSettings shared];
+            if (cfg.isBotRunning && isDkAutoBuild(cfg) && isValidMuItemObject(item)) {
+                int type = *(int16_t *)((uintptr_t)item + 0x10);
+                void *login = getLoginClient(self);
+                // Satan: loot unlimited.
+                if (type == 13 * 512 + 1) return true;
+                DkInventory inventory(login, cfg);
+                // Horn of Uniria: loot and maintain up to 5 total (bag + Personal Shop).
+                if (type == 13 * 512 + 2) {
+                    return inventory.items && (countDkBuildBagItem(inventory, type) + countDkPShopItem(login, type, false)) < 5;
                 }
-                int part = drop.category() - 7;
-                if (part >= 0 && part < 5 && isBetterDkArmor(drop, owned.bestArmor[part])) {
-                    return true;
+                // Orb of Impale (12:13) and Orb of Death Stab (12:19): loot if unlearned and not already in bag.
+                if (type == 12 * 512 + 13 || type == 12 * 512 + 19) {
+                    return isUnlearnedOrbWantedByHero(self, login, 12, type % 512, nil, cfg, -1, nullptr);
+                }
+                // Class evolution quest items: Scroll of Emperor (14:23), Broken Sword (14:24).
+                if (type == 14 * 512 + 23 || type == 14 * 512 + 24) {
+                    if (isHeroClassEvolved(s_lastKnownHeroClass)) return false;
+                    if (type == 14 * 512 + 23 && s_q150Phase >= 2) return false;
+                    return inventory.items && !countDkBuildBagItem(inventory, type);
+                }
+                // Better DK weapons & armor (compare against best of equipped + bag so we don't hoard duplicates).
+                if (inventory.items && type >= 0 && (type < 4 * 512 || (type >= 7 * 512 && type < 12 * 512))) {
+                    DkGear drop = readDkGear(item);
+                    if (inventory.canPlan(drop)) {
+                        DkOwnedGearSummary owned(inventory);
+                        if (drop.kriss() && owned.wantsGroup(0)) return true;
+                        if (drop.mainWeapon() && isBetterDkWeapon(drop, owned.bestWeapon) &&
+                            (drop.tier != DkWeaponTier::Starter || drop.excellent || inventory.canEquip(drop))) {
+                            return true;
+                        }
+                        int part = drop.category() - 7;
+                        if (part >= 0 && part < 5 && isBetterDkArmor(drop, owned.bestArmor[part])) {
+                            return true;
+                        }
+                    }
                 }
             }
-        }
-    }
+        } @catch (id ex) {}
+    } catch (...) {}
     return orig_DkHelperDropFilter ? orig_DkHelperDropFilter(self, item, method) : false;
 }
 
