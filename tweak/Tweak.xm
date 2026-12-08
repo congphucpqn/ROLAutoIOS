@@ -1787,13 +1787,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     if (s_lastKnownHeroClass.length == 0 && self.characterClass.length > 0) {
         s_lastKnownHeroClass = self.characterClass;
     }
-    NSInteger savedHeroLvl = [defaults integerForKey:@"ROL_HeroLevel"];
-    if (!userExplicitBuyHp && savedHeroLvl >= 35 &&
-        ([self.characterClass localizedCaseInsensitiveContainsString:@"Knight"] ||
-         [self.characterClass localizedCaseInsensitiveContainsString:@"DK"])) {
-        self.buyHp = YES;
-        if (self.hpQuantity < 50) self.hpQuantity = 50;
-    }
+    // Mặc định tắt mua HP (giáp set trong shop đã đủ khỏe) trừ khi người dùng chủ động tick Mua Máu!
     // FIX v157: Đọc conf file TRƯỚC, force override NSUserDefaults nếu conf file = 1
     // Tránh vòng tròn: NSUserDefaults=NO → load() = NO → save() ghi file=0 → tắt relogin
     BOOL confFileRelogin = loadPersistentAutoRelogin();
@@ -7113,78 +7107,97 @@ static bool syncDkFarmerProfileIfNeeded(void *self, ROLSettings *cfg) {
 }
 
 static inline int getFarmerSupplyTierForLevel(int level) {
-    if (level >= 45) return 4;
-    if (level >= 35) return 3;
-    if (level >= 30) return 2;
-    if (level >= 20) return 1;
+    if (level >= 110) return 7;
+    if (level >= 80) return 6;
+    if (level >= 50) return 5;
+    if (level >= 35) return 4;
+    if (level >= 25) return 3;
+    if (level >= 15) return 2;
+    if (level >= 12) return 1;
     return 0;
 }
 
 static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     if (!cfg) return false;
     int lvl = (int)cfg.heroLevel;
-    bool isDK = isHeroDarkKnightClass(cfg);
+    if (lvl <= 0) lvl = 1;
+    NSString *clsRaw = (cfg.characterClass.length > 0) ? cfg.characterClass : (s_lastKnownHeroClass ?: @"");
+    NSString *clsLow = clsRaw.lowercaseString;
+    bool isElf = ([clsLow containsString:@"elf"] || [clsLow containsString:@"muse"]);
+    bool isDw = ([clsLow containsString:@"wizard"] || [clsLow containsString:@"soul"] || [clsLow containsString:@"dw"] || [clsLow containsString:@"sm"]);
+    bool isSum = ([clsLow containsString:@"summon"] || [clsLow containsString:@"bloody"] || [clsLow containsString:@"dimension"] || [clsLow containsString:@"sum"]);
+    bool isMg = ([clsLow containsString:@"gladiator"] || [clsLow containsString:@"duel"] || [clsLow containsString:@"mg"]);
+    bool isDl = ([clsLow containsString:@"lord"] || [clsLow containsString:@"emperor"] || [clsLow containsString:@"dl"]);
+    bool isMagicHeavy = (isDw || isSum);
+    NSString *clsTag = isElf ? @"ELF" : (isDw ? @"DW" : (isSum ? @"SUM" : (isMg ? @"MG" : (isDl ? @"DL" : @"DK"))));
+
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     BOOL userExplicitBuyHp = [defaults boolForKey:@"ROL_BuyHpExplicit"];
     BOOL userExplicitBuyMp = [defaults boolForKey:@"ROL_BuyMpExplicit"];
     BOOL userExplicitBuyArrows = [defaults boolForKey:@"ROL_BuyArrowsExplicit"];
-    bool defaultDkHpChanged = false;
 
-    // Đây là mặc định cho DK chưa chọn tay, kể cả khi chưa bật Farmer.
-    if (!userExplicitBuyHp && isDK && lvl >= 35) {
-        if (!cfg.buyHp) {
-            cfg.buyHp = YES;
-            defaultDkHpChanged = true;
-        }
-        if (cfg.hpQuantity < 50) {
-            cfg.hpQuantity = 50;
-            defaultDkHpChanged = true;
-        }
-        if (defaultDkHpChanged) {
-            [cfg save];
-            ROL_Log(@"[ROLAuto SupplyTier] DK Lv%d: áp dụng mặc định mua HP (%d bình).", lvl, cfg.hpQuantity);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [[NSNotificationCenter defaultCenter] postNotificationName:@"ROLSyncControlPanel" object:nil];
-            });
-        }
-    }
-
-    if (!isAutoSupplyFarmer(cfg)) return defaultDkHpChanged;
+    if (!isAutoSupplyFarmer(cfg) && !forceApply) return false;
     int tier = getFarmerSupplyTierForLevel(lvl);
 
     NSString *heroKey = (cfg.characterName.length > 0) ? cfg.characterName : @"default";
-    NSString *tierPrefKey = isDK
-        ? [NSString stringWithFormat:@"ROL_FarmerSupplyTierV5_DK_%@", heroKey]
-        : [NSString stringWithFormat:@"ROL_FarmerSupplyTierV4_ELF_%@", heroKey];
+    NSString *tierPrefKey = [NSString stringWithFormat:@"ROL_FarmerSupplyTierV6_%@_%@", clsTag, heroKey];
     int lastAppliedTier = [defaults objectForKey:tierPrefKey] ? (int)[defaults integerForKey:tierPrefKey] : -1;
 
     if (!forceApply && lastAppliedTier == tier) {
-        return defaultDkHpChanged;
+        return false;
     }
 
-    // Elf cấp thấp (<220): tiết kiệm Zen, tắt HP/MP, mua Cung Tên (trần 26 bó để luôn chừa ô trống 2x3/2x4 trong túi 8x8!);
-    // Dark Knight: < Lv35 dồn Zen mua 2 thanh Serpent Sword & giáp;
-    // từ Lv35 mua 50 bình Máu theo mặc định (kèm 10 bình Mana).
-    // TUYỆT ĐỐI KHÔNG ghi đè các mục người dùng đã chủ động tick chọn tay (userExplicitBuyHp / Mp / Arrows)!
-    BOOL targetBuyHp = isDK ? (lvl >= 35) : NO;
-    int targetHpQty = isDK ? 50 : 15;
-    BOOL targetBuyMp = isDK ? (lvl >= 35) : NO;
-    int targetMpQty = 10;
-    BOOL targetBuyArrows = isDK ? NO : YES;
-    int targetArrowQty = isDK ? 0 : ((tier <= 1) ? 18 : ((tier == 2) ? 22 : 26));
+    // CHIẾN LƯỢC TIẾP TẾ THÔNG MINH CHO CẢ 6 CLASS (Ưu tiên MP phù hợp để train nhanh, TẮT mặc định HP vì set giáp shop đã đủ khỏe!):
+    // - HP: luôn mặc định TẮT trừ khi người dùng chủ động tick Mua Máu (userExplicitBuyHp).
+    // - MP:
+    //   + DW / SUM: bật mua Mana ngay từ Lv 1 (15 bình Nhỏ -> 30 -> 50 bình Vừa -> 100 bình Lớn) để spam phép liên tục!
+    //   + DK / MG / DL: Lv 1-11 dồn Zen mua vũ khí đầu; từ Lv 12+ bật Mana (15 bình Nhỏ -> 30 -> 60 bình Vừa/Lớn) nuôi skill!
+    //   + ELF: Lv 1-14 dồn Zen mua Cung/Tên; từ Lv 15+ bật Mana (15 bình Nhỏ -> 30 -> 60 bình Vừa/Lớn) nuôi Triple Shot / Ice Arrow!
+    // - Cung tên: CHỈ bật cho ELF!
+    BOOL targetBuyHp = NO;
+    BOOL targetBuyMp = NO;
+    int targetMpQty = 15;
+    int targetMpType = 0; // 0=Nhỏ, 1=Vừa, 2=Lớn
 
-    bool changed = defaultDkHpChanged;
+    if (isMagicHeavy) {
+        targetBuyMp = YES;
+        if (lvl >= 80) { targetMpQty = 100; targetMpType = 2; }
+        else if (lvl >= 35) { targetMpQty = 50; targetMpType = 1; }
+        else if (lvl >= 25) { targetMpQty = 30; targetMpType = 1; }
+        else if (lvl >= 15) { targetMpQty = 30; targetMpType = 0; }
+        else { targetMpQty = 15; targetMpType = 0; }
+    } else if (isElf) {
+        targetBuyMp = (lvl >= 15);
+        if (lvl >= 110) { targetMpQty = 60; targetMpType = 2; }
+        else if (lvl >= 80) { targetMpQty = 60; targetMpType = 1; }
+        else if (lvl >= 50) { targetMpQty = 30; targetMpType = 1; }
+        else if (lvl >= 40) { targetMpQty = 30; targetMpType = 0; }
+        else { targetMpQty = 15; targetMpType = 0; }
+    } else {
+        // DK, MG, DL
+        targetBuyMp = (lvl >= 12);
+        if (lvl >= 110) { targetMpQty = 60; targetMpType = 2; }
+        else if (lvl >= 80) { targetMpQty = 60; targetMpType = 1; }
+        else if (lvl >= 50) { targetMpQty = 30; targetMpType = 1; }
+        else if (lvl >= 35) { targetMpQty = 30; targetMpType = 0; }
+        else { targetMpQty = 15; targetMpType = 0; }
+    }
+
+    BOOL targetBuyArrows = isElf ? YES : NO;
+    int targetArrowQty = isElf ? ((lvl < 30) ? 18 : ((lvl < 40) ? 22 : 26)) : 0;
+
+    bool changed = false;
     if (!userExplicitBuyHp) {
         if (cfg.buyHp != targetBuyHp) { cfg.buyHp = targetBuyHp; changed = true; }
-        if (cfg.hpQuantity != targetHpQty) { cfg.hpQuantity = targetHpQty; changed = true; }
     }
     if (!userExplicitBuyMp) {
         if (cfg.buyMp != targetBuyMp) { cfg.buyMp = targetBuyMp; changed = true; }
         if (cfg.mpQuantity != targetMpQty) { cfg.mpQuantity = targetMpQty; changed = true; }
+        if (cfg.mpType != targetMpType) { cfg.mpType = targetMpType; changed = true; }
     }
     if (!userExplicitBuyArrows) {
         if (cfg.buyArrows != targetBuyArrows) { cfg.buyArrows = targetBuyArrows; changed = true; }
-        if (!isDK && cfg.arrowQuantity != targetArrowQty) { cfg.arrowQuantity = targetArrowQty; changed = true; }
+        if (isElf && cfg.arrowQuantity != targetArrowQty) { cfg.arrowQuantity = targetArrowQty; changed = true; }
     }
 
     [defaults setInteger:tier forKey:tierPrefKey];
@@ -7192,10 +7205,10 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
 
     if (changed || forceApply) {
         [cfg save];
-        ROL_Log(@"[ROLAuto SupplyTier] 📦 Tự động cập nhật tiếp tế Farmer %@ Lv%d (Tier %d): HP=%@(%d), MP=%@, Cung tên=%@(%d)!",
-                isDK ? @"DK" : @"Elf", lvl, tier,
-                cfg.buyHp ? @"BẬT" : @"TẮT", cfg.hpQuantity,
-                cfg.buyMp ? @"BẬT" : @"TẮT",
+        ROL_Log(@"[ROLAuto SupplyTier] 📦 Tự động cập nhật tiếp tế [%@] Lv%d (Tier %d): HP=%@, MP=%@(%d, cỡ %ld), Cung tên=%@(%d)!",
+                clsTag, lvl, tier,
+                cfg.buyHp ? @"BẬT" : @"TẮT",
+                cfg.buyMp ? @"BẬT" : @"TẮT", cfg.mpQuantity, (long)cfg.mpType,
                 cfg.buyArrows ? @"BẬT" : @"TẮT", cfg.arrowQuantity);
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSNotificationCenter defaultCenter] postNotificationName:@"ROLSyncControlPanel" object:nil];
@@ -20792,14 +20805,16 @@ static bool checkNeedsSupplies(void *self, ROLSettings *cfg) {
     if (numSlots < 12) return false;
     
     // 1. KIỂM TRA SỐ ZEN CỦA NHÂN VẬT:
-    // Cần tối thiểu 2,000 Zen để Warp về Noria tiếp tế. Nếu không đủ Zen, tạm hoãn tiếp tế để tiếp tục train nhặt Zen!
+    // Nếu đang ở sẵn map có shop bình (Lorencia/Noria/Elbeland) thì chỉ cần 400 Zen (không tốn phí Warp); ở map khác cần 2,000 Zen để Warp!
+    int curMapForSupply = getCurrentMapIndex(self);
+    int minGoldForSupply = (curMapForSupply == 0 || curMapForSupply == 3 || curMapForSupply == 51 || curMapForSupply == 30) ? 400 : 2000;
     if (MuLoginClient_get_Gold) {
         int gold = MuLoginClient_get_Gold(login);
-        if (gold < 2000) {
+        if (gold < minGoldForSupply) {
             static NSTimeInterval s_lastZenLog = 0;
             if (now - s_lastZenLog > 10.0) {
                 s_lastZenLog = now;
-                ROL_Log(@"[ROLAuto Supply] Nhân vật chỉ có %d Zen (< 2,000 Zen). Tạm hoãn tiếp tế Noria để ra bãi train nhặt Zen trước!", gold);
+                ROL_Log(@"[ROLAuto Supply] Nhân vật chỉ có %d Zen (< %d Zen). Tạm hoãn tiếp tế để ra bãi train nhặt Zen trước!", gold, minGoldForSupply);
             }
             return false;
         }
@@ -20857,10 +20872,12 @@ static bool checkNeedsSupplies(void *self, ROLSettings *cfg) {
     countBagGridFreeInfo(login, (int)cfg.heroLevel, &gridFreeCells, NULL, NULL, NULL);
     if (gridFreeCells >= 0 && gridFreeCells < emptyCount) emptyCount = gridFreeCells;
 
-    // Level 1–19: chỉ hoãn mua Mana khi CHƯA có vũ khí khởi đầu hoặc đang cần ghé Shop mua đồ/vũ khí trước;
-    // khi đã có vũ khí khởi đầu và có đủ Zen -> tự động mua loại bình Mana phù hợp với Class & Level!
+    // Phép (DW / SUM): luôn mua Mana ngay từ Lv 1 khi hết bình và có đủ Zen (không bao giờ bị chặn ở Lv < 20)!
+    // Cận chiến / Cung (DK, MG, DL, ELF): chỉ hoãn mua Mana khi chưa có vũ khí đầu tiên ở Lv < 12; đã có vũ khí -> mua Mana bình phù hợp ngay!
+    ROLHeroClass supCls = rolGetHeroClass(cfg);
+    bool isMagicCasterSup = (supCls == ROLHeroClass::DW || supCls == ROLHeroClass::SUM);
     bool hasStarterWpn = rolHeroHasStarterWeaponEquipped(login, cfg);
-    bool deferMpEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20 && !hasStarterWpn);
+    bool deferMpEarlyLv = (!isMagicCasterSup && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpn);
     if (cfg.heroLevel > 0 && cfg.heroLevel < 20 && shouldVisitClassGearShop(self, cfg, now)) {
         return false;
     }
@@ -20936,9 +20953,11 @@ static bool checkNeedsSuppliesInTown(void *self, ROLSettings *cfg) {
         if (!byteObj || (uintptr_t)byteObj < 0x100000000 || getItemTypeFromByteObj(byteObj) < 0) emptyCount++;
     }
     
-    // ĐANG Ở LÀNG: ưu tiên mua vũ khí khởi đầu trước; khi đã có vũ khí khởi đầu & đủ Zen thì mua Mana bình phù hợp ngay!
+    // ĐANG Ở LÀNG: DW/SUM mua Mana ngay từ Lv 1; class cận chiến/cung chỉ hoãn nếu Lv < 12 chưa có vũ khí đầu tiên!
+    ROLHeroClass supClsTown = rolGetHeroClass(cfg);
+    bool isMagicCasterTown = (supClsTown == ROLHeroClass::DW || supClsTown == ROLHeroClass::SUM);
     bool hasStarterWpnTown = rolHeroHasStarterWeaponEquipped(login, cfg);
-    bool deferMpEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20 && !hasStarterWpnTown);
+    bool deferMpEarlyLv = (!isMagicCasterTown && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpnTown);
     if (cfg.heroLevel > 0 && cfg.heroLevel < 20 && shouldVisitClassGearShop(self, cfg, now)) {
         return false;
     }
@@ -35735,7 +35754,10 @@ run_main_fsm:
                 bool deferExtraArrowsForGear = allowBuyArrowsNow && shouldDeferExtraArrowsForGearShop(g_bootstrapInstance, cfg, currentArrows, targetArrowQty, curGold, now);
                 bool bagNeeds2x3Headroom = (currentArrows >= 18 && login && findEmpty2x3BagSlot(login, 0) < 0);
                 bool needMinArrowsFirst = (allowBuyArrowsNow && currentArrows < minSafeArrows && !s_arrowFullThisVisit);
-                bool deferMpBuyEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20);
+                ROLHeroClass buyClsShop = rolGetHeroClass(cfg);
+                bool isMagicCasterShop = (buyClsShop == ROLHeroClass::DW || buyClsShop == ROLHeroClass::SUM);
+                bool hasStarterWpnShop = rolHeroHasStarterWeaponEquipped(login, cfg);
+                bool deferMpBuyEarlyLv = (!isMagicCasterShop && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpnShop);
                 bool needMpNow = (!deferMpBuyEarlyLv && cfg.buyMp && currentMp < targetMpQty && !s_mpFullThisVisit);
                 bool needHpNow = (cfg.buyHp && currentHp < targetHpQty && !s_hpFullThisVisit);
                 bool needMoreArrowsNow = (!deferExtraArrowsForGear && !bagNeeds2x3Headroom && allowBuyArrowsNow && currentArrows < targetArrowQty && !s_arrowFullThisVisit);
