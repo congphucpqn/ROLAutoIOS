@@ -19525,14 +19525,15 @@ static bool shouldVisitClassGearShop(void *self, ROLSettings *cfg, NSTimeInterva
     if (hasUpgradeableArmor && !hasAnyEmptyOrSubVineArmor && (heroAgi < 62 || (heroStr > 0 && heroStr < 43))) {
         hasUpgradeableArmor = false;
     }
-    // - Vũ khí (Cung thuần tới Tiger Bow, đúng chỉ số Shop Eo): Short Bow (S21,A24) -> Bow (S27,A41) -> Elven (S34,A63) -> Battle (S43,A90) -> Tiger Bow (S56,A140)
+    // - Nhảy mốc vũ khí xa nhau cho ELF (tránh chạy về Eo mua từng cây Short -> Bow -> Elven -> Battle!):
+    //   Mốc 1: Chưa có cung -> đủ 8,000 Zen mua cung khởi đầu (+ gom bộ Vine)
+    //   Mốc 2: Đã có cung nhỏ (sub 0..1) -> cày thẳng tới AGI >= 63 & >= 30,000 Zen nhảy thẳng lên Elven/Battle Bow (+ bộ Silk)
+    //   Mốc 3: Đã có Elven/Battle (sub 2..3) -> cày thẳng tới AGI >= 140 & >= 80,000 Zen nhảy thẳng lên Tiger Bow!
     if (hasUpgradeableWeapon) {
         int neededWepAgi = 24;
         int neededWepStr = 21;
         if (hasAnyWeapon) {
-            if (equippedBowSub == 0)      { neededWepAgi = 41;  neededWepStr = 27; }
-            else if (equippedBowSub == 1) { neededWepAgi = 63;  neededWepStr = 34; }
-            else if (equippedBowSub == 2) { neededWepAgi = 90;  neededWepStr = 43; }
+            if (equippedBowSub <= 1)      { neededWepAgi = 63;  neededWepStr = 34; }
             else                          { neededWepAgi = 140; neededWepStr = 56; }
         }
         if (heroAgi < neededWepAgi || (heroStr > 0 && heroStr < neededWepStr)) {
@@ -19543,15 +19544,13 @@ static bool shouldVisitClassGearShop(void *self, ROLSettings *cfg, NSTimeInterva
     bool readyForTigerBow = (hasUpgradeableWeapon && (!hasAnyWeapon || equippedBowSub < 4) && heroAgi >= 140 && (heroStr == 0 || heroStr >= 56));
     bool armorReadyNow = (hasUpgradeableArmor && (s_eoShopHasArmor || s_lalaHasArmor || !s_hasCheckedNoriaArmorNpc));
 
-    // Ngưỡng Zen thông minh:
-    // - Tại Noria đi bộ 0 Zen warp -> đủ mua ngay món cần thiết (Tiger Bow ~75k, Battle Bow ~28k, Silk/Vine ~1.2k..2.5k).
-    // - Tại Devias 1/2/3 (Lv < 150) khi đủ chỉ số Tiger Bow (S56, A140) & đủ >= 100,000 Zen -> về Noria mua Tiger Bow ngay!
-    bool earlyNeedGear = (equippedArmorCount < 5 || !hasAnyWeapon || (equippedBowSub >= 0 && equippedBowSub <= 1));
-    int minGold = inNoria ? (earlyNeedGear ? 1200 : 2500) : ((curMap == 2 && heroLvl < 35) ? 8000 : 25000);
+    // Ngưỡng Zen gom mốc lớn cho ELF: đi đánh quái nhỏ tích Zen trước, về mua 1 lượt cả vũ khí + giáp!
+    bool earlyNeedGear = (!hasAnyWeapon || equippedArmorCount < 3);
+    int minGold = inNoria ? (earlyNeedGear ? 8000 : 28000) : ((curMap == 2 && heroLvl < 35) ? 35000 : 50000);
     if (readyForTigerBow && (!armorReadyNow || curMap == 2)) {
-        minGold = MAX(minGold, inNoria ? 75000 : 100000);
-    } else if (hasUpgradeableWeapon && !armorReadyNow && hasAnyWeapon && equippedBowSub == 2) {
-        minGold = MAX(minGold, inNoria ? 25000 : 35000);
+        minGold = MAX(minGold, inNoria ? 80000 : 100000);
+    } else if (hasUpgradeableWeapon && hasAnyWeapon && equippedBowSub <= 1) {
+        minGold = MAX(minGold, inNoria ? 30000 : 40000);
     }
     if (gold < minGold) return false;
 
@@ -22509,7 +22508,10 @@ static void ensureHelperRunning(void *self) {
             if (g_off_hlp_pickExcellent) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickExcellent) = cfg.lootExcellent ? 1 : 0;
             if (g_off_hlp_pickAncient) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickAncient) = cfg.lootAncient ? 1 : 0;
             if (g_off_hlp_pickMoney) {
-                bool needZenNow = cfg.lootZen || (isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(getLoginClient(self), cfg));
+                void *lHlp = getLoginClient(self);
+                int curGoldHlp = (lHlp && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(lHlp) : 0;
+                bool needZenAllCls = (cfg.heroLevel > 0 && cfg.heroLevel < 150 && curGoldHlp < 250000);
+                bool needZenNow = cfg.lootZen || needZenAllCls || (isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(lHlp, cfg));
                 *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickMoney) = needZenNow ? 1 : 0;
             }
         }
@@ -27092,12 +27094,12 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
                : [UIColor colorWithRed:0.92 green:0.76 blue:0.46 alpha:1.0].CGColor);
         [_savedRoutesListScroll addSubview:row];
 
-        // Tab Lộ trình & Tuần tra chỉ dùng để TẠO / SỬA / XÓA lộ trình theo Class; việc chọn chạy Auto/Thủ công quyết định tại tab Điều khiển!
-        CGFloat btnEditW = 54.0, btnDelW = 30.0;
-        CGFloat lblW = row.bounds.size.width - btnEditW - btnDelW - 16.0;
+        // Mỗi dòng lộ trình (cả [Auto] lẫn [Thủ công]) đều có đủ 3 nút: ▶ Chạy ngay | ✏️ Sửa | 🗑️ Xóa
+        CGFloat btnRunW = 46.0, btnEditW = 46.0, btnDelW = 26.0;
+        CGFloat lblW = row.bounds.size.width - btnRunW - btnEditW - btnDelW - 20.0;
 
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(6, 2, lblW, rowH - 6)];
-        lbl.font = [UIFont boldSystemFontOfSize:7.8];
+        lbl.font = [UIFont boldSystemFontOfSize:7.5];
         lbl.textColor = isActive
             ? [UIColor colorWithRed:0.06 green:0.45 blue:0.20 alpha:1.0]
             : (isBuiltin
@@ -27107,6 +27109,18 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [row addSubview:lbl];
 
         CGFloat bx = lblW + 8.0;
+        UIButton *btnRun = [UIButton buttonWithType:UIButtonTypeSystem];
+        btnRun.frame = CGRectMake(bx, 2, btnRunW, rowH - 6);
+        btnRun.backgroundColor = [UIColor colorWithRed:0.12 green:0.58 blue:0.30 alpha:1.0];
+        btnRun.layer.cornerRadius = 3.5;
+        [btnRun setTitle:@"▶ Chạy" forState:UIControlStateNormal];
+        [btnRun setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        btnRun.titleLabel.font = [UIFont boldSystemFontOfSize:7.5];
+        btnRun.tag = realIdx;
+        [btnRun addTarget:self action:@selector(savedRouteRowRunTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [row addSubview:btnRun];
+        bx += btnRunW + 3.0;
+
         UIButton *btnEdit = [UIButton buttonWithType:UIButtonTypeSystem];
         btnEdit.frame = CGRectMake(bx, 2, btnEditW, rowH - 6);
         btnEdit.backgroundColor = [UIColor colorWithRed:0.18 green:0.45 blue:0.85 alpha:1.0];
@@ -27141,12 +27155,32 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     if (idx < 0 || idx >= (NSInteger)cfg.customSavedRoutes.count) return;
     NSDictionary *r = cfg.customSavedRoutes[idx];
     cfg.autoSelectRouteByLevel = NO;
+
+    // Bấm ▶ Chạy ở tab Lộ trình & Tuần tra -> BẬT AUTO PLAY & CHẠY NGAY lộ trình này luôn, không cần quay về tab Điều khiển!
+    clearManualInteractionState();
+    s_manualGotoActive = NO;
+    cfg.isBotRunning = YES;
+    cfg.autoResumeOnCrash = YES;
+    cfg.enableMuHelper = YES;
+    cfg.autoReloginEnabled = YES;
+    savePersistentUserPausedBot(NO);
+    unlink("/private/var/tmp/rol_stationary_protect");
+    savePersistentAutoRelogin(YES);
+    FILE *wfRun = fopen("/private/var/tmp/rol_watchdog_enabled", "w");
+    if (wfRun) { fprintf(wfRun, "1\n"); fclose(wfRun); chmod("/private/var/tmp/rol_watchdog_enabled", 0666); }
+    s_lastSupplyRestockTime = 0;
+    resetStepSubTarget();
+    s_finalTarget = { -1, -1 };
+
     rolApplySavedRoute(r, cfg, YES);
     if (_segRouteSelectMode) _segRouteSelectMode.selectedSegmentIndex = 1;
+    [self updateRunButtonUI];
     [self syncAllControlStates];
     [self rebuildSavedRoutesListUI];
     [self updateLiveInfo];
-    self.statusLabel.text = [NSString stringWithFormat:@"✋ Đang chạy lộ trình: %@", rolFormatSavedRouteDisplayTitle(r)];
+    self.statusLabel.text = [NSString stringWithFormat:@"▶ Đang chạy ngay: %@", rolFormatSavedRouteDisplayTitle(r)];
+    ROL_Log(@"[ROLAuto Route] ▶ Chạy trực tiếp từ tab Lộ trình: %@", rolFormatSavedRouteDisplayTitle(r));
+    [self closePanel];
 }
 
 - (void)savedRouteRowEditTapped:(UIButton *)btn {

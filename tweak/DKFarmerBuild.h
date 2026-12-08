@@ -1153,7 +1153,8 @@ struct DkOwnedGearSummary {
             return !hasSerpentOrHigher && !hasHighMainWeapon;
         }
         if (group == 2) {
-            return !hasSerpentOrHigher && !hasHighMainWeapon && (!bestWeapon.mainWeapon() || bestWeapon.tier == DkWeaponTier::Starter);
+            // Chỉ mua 1 lần Vũ khí khởi đầu (+Skill) tốt nhất hiện dùng được, KHÔNG chạy về Hanzo mua lắt nhắt từng cây vũ khí cấp thấp!
+            return !hasSerpentOrHigher && !hasHighMainWeapon && !bestWeapon.mainWeapon();
         }
         if (group >= 3 && group < kDkOfferCount) {
             int part = group - 3;
@@ -1285,12 +1286,19 @@ static bool selectBestShopPlans(const DkInventory &inventory, const DkOwnedGearS
 }
 
 static int pickDkBuildShop(void *login, ROLSettings *cfg, int map, int gold, NSTimeInterval now) {
-    if (gold < (map == 0 ? 300 : 2300)) return -1;
+    // Lv 1 chưa có tiền: đi đánh quái nhỏ tích Zen trước, KHÔNG chạy về shop khi mới có vài trăm Zen!
+    if (gold < (map == 0 ? 5000 : 18000)) return -1;
     DkInventory inventory(login, cfg);
     if (!inventory.items) return -1;
     syncDkShopBuildHero(cfg);
     DkOwnedGearSummary owned(inventory);
     owned.prefer2H = rolIsHeroTwoHandedPath(cfg);
+
+    // Đếm số món giáp Scale còn thiếu để gom mua theo đợt (tránh chạy về Herald mua lẻ 1 món!)
+    int missingArmorCount = 0;
+    for (int p = 0; p < 5; ++p) {
+        if (!owned.armorSatisfied[p]) missingArmorCount++;
+    }
 
     // Visit order: Hanzo (251, inside safezone) -> Herald (248, East Gate Scale) -> Alex (230, West Gate 63,131 Serpent Spear).
     static constexpr int kVisitOrder[3] = {0, 2, 1};
@@ -1298,49 +1306,60 @@ static int pickDkBuildShop(void *login, ROLSettings *cfg, int map, int gold, NST
         int shopIdx = kVisitOrder[ord];
         const DkShopCatalog &catalog = s_dkShops[shopIdx];
 
-        // Check if this shop could possibly have anything we still want.
         bool shopRelevant = false;
         if (shopIdx == 0) {
-            shopRelevant = owned.wantsGroup(0) || owned.wantsGroup(2) ||
-                           owned.wantsGroup(3) || owned.wantsGroup(4) || owned.wantsGroup(5) ||
-                           owned.wantsGroup(6) || owned.wantsGroup(7);
+            shopRelevant = owned.wantsGroup(0) || owned.wantsGroup(2) || (missingArmorCount > 0);
         } else if (shopIdx == 1) {
-            shopRelevant = owned.wantsGroup(1) ||
-                           owned.wantsGroup(3) || owned.wantsGroup(4) || owned.wantsGroup(5) ||
-                           owned.wantsGroup(6) || owned.wantsGroup(7);
-            // Wait until hero has a weapon or Lv >= 6 before walking outside Lorencia West Gate to Alex (63, 131).
-            if (!owned.hasAnyWeapon && inventory.level < 6) shopRelevant = false;
+            shopRelevant = owned.wantsGroup(1) || (missingArmorCount > 0);
+            if (!owned.hasAnyWeapon && inventory.level < 10) shopRelevant = false;
         } else {
-            shopRelevant = owned.wantsGroup(3) || owned.wantsGroup(4) || owned.wantsGroup(5) ||
-                           owned.wantsGroup(6) || owned.wantsGroup(7);
+            shopRelevant = (missingArmorCount > 0);
         }
         if (!shopRelevant) continue;
 
-        // First-time discovery scan ONLY when hero truly needs shop items (no weapon, or low-level in Lorencia)
-        // and has enough Zen to buy. Never drag an already-geared hero from Devias/Atlans back to Lorencia shops on login!
-        // Once scanned, catalog.scannedOnce is persisted on disk so relogin NEVER repeats unnecessary shop trips!
+        // Ngưỡng Zen theo từng mốc xa nhau để cày cấp & gom Zen trước, về mua 1 lần nhiều món:
+        // - Mốc 1 (Hanzo - Vũ khí khởi đầu + Kriss): tích đủ >= 8,000 Zen (hoặc >= 5,000 nếu Lv >= 6)
+        // - Mốc 2 (Herald - Gom giáp Scale theo đợt): tích đủ >= 35,000 Zen (tại Lorencia) / >= 45,000 Zen (từ map khác)
+        // - Mốc 3 (Alex - Nhảy thẳng lên Serpent Spear): tích đủ >= 45,000 Zen (tại Lorencia) / >= 60,000 Zen (từ map khác)
+        int minGoldForShop = 8000;
+        if (shopIdx == 0) {
+            minGoldForShop = (owned.wantsGroup(2) || owned.wantsGroup(0))
+                ? ((inventory.level >= 6) ? 5000 : 8000)
+                : (map == 0 ? 35000 : 45000);
+        } else if (shopIdx == 2) {
+            minGoldForShop = (map == 0 ? 35000 : 45000);
+        } else if (shopIdx == 1) {
+            minGoldForShop = (map == 0 ? 45000 : 60000);
+        }
+        if (gold < minGoldForShop) continue;
+
         if (!catalog.scannedOnce) {
             if (map != 0 && owned.hasAnyWeapon && inventory.level > 25) continue;
-            if (catalog.lastScan > 0 && now - catalog.lastScan < 45.0) continue;
-            if (shopIdx == 0 && !owned.wantsGroup(0) && !owned.wantsGroup(2) && gold < (map == 0 ? 5000 : 8000)) continue;
-            if (shopIdx == 2 && gold < (map == 0 ? 8000 : 12000)) continue;
-            if (shopIdx == 1 && gold < (map == 0 ? 15000 : 20000)) continue;
+            if (catalog.lastScan > 0 && now - catalog.lastScan < 180.0) continue;
             return kDkGearNpcs[shopIdx];
         }
 
-        // Already scanned: check if we actually have a buyable plan right now.
         int planned[kDkOfferCount];
         if (!selectBestShopPlans(inventory, owned, catalog, gold, planned)) {
             continue;
         }
 
-        // Avoid looping back with the exact same insufficient gold/stats after a failed buy.
+        // Nếu chỉ mua giáp lẻ (không có vũ khí/Kriss trong giỏ): chờ mua được >= 2 món 1 lượt (hoặc món cuối cùng còn thiếu)!
+        bool hasWeaponInPlan = (planned[0] >= 0 || planned[1] >= 0 || planned[2] >= 0);
+        if (!hasWeaponInPlan) {
+            int armorPlannedCnt = 0;
+            for (int g = 3; g < kDkOfferCount; ++g) if (planned[g] >= 0) armorPlannedCnt++;
+            if (armorPlannedCnt < 2 && missingArmorCount > 1 && gold < 65000) {
+                continue;
+            }
+        }
+
         if (catalog.lastFailGold >= 0 && gold <= catalog.lastFailGold &&
             inventory.str <= catalog.lastFailStr && inventory.agi <= catalog.lastFailAgi) {
             continue;
         }
 
-        NSTimeInterval cooldown = (map == 0 ? 45.0 : 180.0);
+        NSTimeInterval cooldown = (map == 0 ? 240.0 : 420.0);
         if (catalog.lastScan > 0 && now - catalog.lastScan < cooldown) continue;
         return kDkGearNpcs[shopIdx];
     }
@@ -1597,8 +1616,11 @@ static void hook_DkHelperTryLoot(void *self, const void *method) {
     if (anc) *anc = cfg.lootAncient ? 1 : 0;
     try {
         @try {
-            bool dkNeedZen = isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(getLoginClient(self), cfg);
-            if (money && (cfg.lootZen || savedNearby || dkNeedZen)) {
+            void *lLoot = getLoginClient(self);
+            int curGoldLoot = (lLoot && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(lLoot) : 0;
+            bool needZenEarlyAllCls = (cfg.heroLevel > 0 && cfg.heroLevel < 150 && curGoldLoot < 250000);
+            bool dkNeedZen = isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(lLoot, cfg);
+            if (money && (cfg.lootZen || savedNearby || needZenEarlyAllCls || dkNeedZen)) {
                 *money = 1;
             }
             if (orig_DkHelperTryLoot) orig_DkHelperTryLoot(self, method);

@@ -1172,6 +1172,9 @@ static bool rolSelectClassShopPlans(void *bootstrap, void *login, ROLSettings *c
     int chosenScore[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
     bool any = false;
 
+    int curWpnScore = bestWpn.isWeapon(st.cls) ? rolScoreWeapon(bestWpn, st.cls, st.path) : 0;
+    bool alreadyHasWeapon = bestWpn.isWeapon(st.cls);
+
     for (int i = 0; i < catalog.count; ++i) {
         const ROLClassShopOffer &o = catalog.offers[i];
         if (o.slot < 0 || o.group < 0 || o.group >= 8) continue;
@@ -1186,7 +1189,7 @@ static bool rolSelectClassShopPlans(void *bootstrap, void *login, ROLSettings *c
                     o.scrollSkillId != 3 && o.scrollSkillId != 8 && o.scrollSkillId != 16) continue;
             }
             if (!rolIsUnlearnedSkillItemWanted(bootstrap, login, c, sb, nil, cfg, -1, NULL)) continue;
-            if (o.scrollReqEne > 0 && st.ene + 25 < o.scrollReqEne) continue;
+            if (o.scrollReqEne > 0 && st.ene + 15 < o.scrollReqEne) continue;
             int sc = 100;
             if (o.scrollSkillId == 2) sc = 300; // Meteorite ưu tiên mua hàng đầu ở Pasi
             else if (o.scrollSkillId == 4 || o.scrollSkillId == 215 || o.scrollSkillId == 230) sc = 220;
@@ -1200,19 +1203,27 @@ static bool rolSelectClassShopPlans(void *bootstrap, void *login, ROLSettings *c
         if (o.group == 0) {
             if (!rolIsBetterWeapon(o.gear, bestWpn, st.cls, st.path)) continue;
             int sc = rolScoreWeapon(o.gear, st.cls, st.path);
+            // NHẢY MỐC XA: nếu đã có vũ khí rồi, KHÔNG mua từng cây tăng nhẹ lắt nhắt trong shop (tránh mua 20 cây liên tiếp);
+            // chỉ nâng cấp khi vũ khí mới mạnh hơn rõ rệt (>= +40% điểm hoặc >= +140 điểm)!
+            if (alreadyHasWeapon && sc < curWpnScore + MAX(140, (curWpnScore * 40) / 100)) continue;
             if (sc > chosenScore[0]) { chosenScore[0] = sc; outSlots[0] = o.slot; any = true; }
         } else if (o.group == 1) {
             // Only buy Shield/Offhand if using 1H path and main hand isn't 2H
             if (st.path == ROLWeaponPath::TwoHanded) continue;
             if (bestWpn.isWeapon(st.cls) && bestWpn.twoHands) continue;
+            int curOffSc = rolScoreOffhand(bestOff, st.cls);
             int sc = rolScoreOffhand(o.gear, st.cls);
-            if (sc <= rolScoreOffhand(bestOff, st.cls)) continue;
+            if (sc <= curOffSc) continue;
+            if (bestOff.isOffhand(st.cls) && sc < curOffSc + 80) continue;
             if (sc > chosenScore[1]) { chosenScore[1] = sc; outSlots[1] = o.slot; any = true; }
         } else if (o.group >= 2 && o.group <= 6) {
             int p = o.group - 2;
             if (st.cls == ROLHeroClass::MG && p == 0) continue; // MG has no Helm!
             if (!rolIsBetterArmor(o.gear, bestArm[p], st.cls)) continue;
+            int curArmSc = bestArm[p].isArmor(st.cls) ? rolScoreArmor(bestArm[p], st.cls) : 0;
             int sc = rolScoreArmor(o.gear, st.cls);
+            // Nếu ô giáp đó đã có đồ, chỉ nâng khi nhảy bậc giáp rõ rệt (>= +70 điểm)
+            if (bestArm[p].isArmor(st.cls) && sc < curArmSc + 70) continue;
             if (sc > chosenScore[o.group]) { chosenScore[o.group] = sc; outSlots[o.group] = o.slot; any = true; }
         }
     }
@@ -1229,7 +1240,8 @@ static int rolPickClassShopNpc(void *bootstrap, void *login, ROLSettings *cfg, i
     if (outTargetMap) *outTargetMap = 0;
     if (!rolIsMultiClassShopEngineActive(cfg) || (uintptr_t)login < 0x100000000) return -1;
     ROLHeroState st(login, cfg);
-    if (!st.items || st.gold < (curMap == 0 || curMap == 51 ? 300 : 2500)) return -1;
+    // Lv 1 chưa có tiền -> đi đánh quái nhỏ tích Zen trước, không chạy về shop khi mới có vài trăm Zen!
+    if (!st.items || st.gold < (curMap == 0 || curMap == 51 ? 6000 : 18000)) return -1;
     rolLoadClassShopCacheIfNeeded(st.cls);
 
     // Determine relevant NPCs per class
@@ -1260,17 +1272,40 @@ static int rolPickClassShopNpc(void *bootstrap, void *login, ROLSettings *cfg, i
 
         if (!cat.scannedOnce) {
             if (curMap != targetMap && hasWpn && st.level > 25) continue;
-            if (cat.lastScan > 0 && now - cat.lastScan < 45.0) continue;
-            if (npc == 230 && (!hasWpn && st.level < 6)) continue;
-            if (st.gold < (curMap == targetMap ? 800 : 4000)) continue;
+            if (cat.lastScan > 0 && now - cat.lastScan < 180.0) continue;
+            if (npc == 230 && (!hasWpn || st.level < 18 || st.gold < 45000)) continue;
+            if (npc == 248 && st.gold < 35000) continue;
+            int minFirstGold = (curMap == targetMap) ? (hasWpn ? 25000 : 8000) : 25000;
+            if (st.gold < minFirstGold) continue;
             if (outTargetMap) *outTargetMap = targetMap;
             return npc;
         }
 
         int planned[8];
         if (!rolSelectClassShopPlans(bootstrap, login, cfg, cat, planned)) continue;
+
+        // Yêu cầu tích đủ mốc Zen lớn trước khi quay về Shop (nhảy mốc xa, mua gom 1 lượt thay vì chạy về nhiều lần!)
+        bool hasWpnPlan = (planned[0] >= 0);
+        bool hasScrollPlan = (planned[7] >= 0);
+        int armorPlanCnt = 0;
+        for (int g = 1; g <= 6; ++g) if (planned[g] >= 0) armorPlanCnt++;
+
+        int minTripGold = 8000;
+        if (!hasWpn) {
+            minTripGold = (curMap == targetMap ? 8000 : 18000);
+        } else if (hasWpnPlan) {
+            minTripGold = (st.level < 45) ? 35000 : 95000;
+        } else if (hasScrollPlan) {
+            minTripGold = (curMap == targetMap ? 18000 : 30000);
+        } else {
+            // Chỉ nâng giáp/khiên: gom mua >= 2 món 1 lượt và có >= 35k Zen!
+            if (armorPlanCnt < 2 && st.gold < 65000) continue;
+            minTripGold = (curMap == targetMap ? 35000 : 50000);
+        }
+        if (st.gold < minTripGold) continue;
+
         if (cat.lastFailGold >= 0 && st.gold <= cat.lastFailGold) continue;
-        NSTimeInterval cd = (curMap == targetMap ? 45.0 : 180.0);
+        NSTimeInterval cd = (curMap == targetMap ? 300.0 : 480.0);
         if (cat.lastScan > 0 && now - cat.lastScan < cd) continue;
         if (outTargetMap) *outTargetMap = targetMap;
         return npc;
