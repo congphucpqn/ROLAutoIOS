@@ -32,9 +32,11 @@ enum class ROLWeaponPath {
 
 static DkItemValue s_rolMagicPower;
 static DkItemValue s_rolReqCmd;
+static bool s_rolExtraItemValuesAttempted = false;
 
 static void resolveRolExtraItemValues(Il2CppClass *itemClass) {
-    if (!itemClass) return;
+    if (s_rolExtraItemValuesAttempted || !itemClass) return;
+    s_rolExtraItemValuesAttempted = true;
     auto typeCode = (int (*)(const void *))dlsym(RTLD_DEFAULT, "il2cpp_type_get_type");
     auto returnType = (const void *(*)(const MethodInfo *))dlsym(RTLD_DEFAULT, "il2cpp_method_get_return_type");
     if (!typeCode) return;
@@ -398,7 +400,6 @@ struct ROLHeroState {
 static ROLGearItem rolReadMuItem(void *muItem, ROLHeroClass cls, void *packet = nullptr) {
     ROLGearItem item;
     if (!isValidMuItemObject(muItem)) return item;
-    resolveRolExtraItemValues(s_itemClass);
     try {
         @try {
             uintptr_t addr = (uintptr_t)muItem;
@@ -407,6 +408,7 @@ static ROLGearItem rolReadMuItem(void *muItem, ROLHeroClass cls, void *packet = 
             item.cat = item.type / 512;
             item.sub = item.type % 512;
             if (!rolIsGearForClass(cls, item.cat, item.sub)) return item;
+            resolveRolExtraItemValues(s_itemClass);
 
             const uint8_t *raw = ((uintptr_t)packet >= 0x100000000) ? ((const uint8_t *)packet + 0x20) : nullptr;
             int flags = raw ? raw[1] : *(uint8_t *)(addr + 0x12);
@@ -448,6 +450,32 @@ static ROLGearItem rolReadMuItem(void *muItem, ROLHeroClass cls, void *packet = 
         } @catch (id ex) {}
     } catch (...) {}
     return item;
+}
+
+// Zero-allocation, pure-byte item decoder (ZERO MuItem_FromPacket, ZERO IL2CPP calls, safe in hot loops & drop filters!)
+static ROLGearItem rolReadPacketFast(void *packet, ROLHeroClass cls) {
+    ROLGearItem it;
+    int16_t type = ((uintptr_t)packet >= 0x100000000) ? getItemTypeFromByteObj(packet) : -1;
+    if (type < 0 || type >= 12 * 512) return it;
+    int cat = type / 512, sub = type % 512;
+    if (!rolIsGearForClass(cls, cat, sub)) return it;
+    const uint8_t *raw = (const uint8_t *)((uintptr_t)packet + 0x20);
+    it.type = type;
+    it.cat = cat;
+    it.sub = sub;
+    it.itemLevel = (raw[1] >> 3) & 0x0F;
+    it.skill = (raw[1] & 0x80) != 0;
+    it.luck = (raw[1] & 0x04) != 0;
+    it.option = (raw[1] & 0x03) + ((raw[3] & 0x40) ? 4 : 0);
+    uint8_t exc = raw[3] & 0x3F;
+    it.excellent = (exc != 0);
+    it.excBitCount = __builtin_popcount((unsigned int)exc);
+    it.ancient = (raw[4] & 0x0F) != 0;
+    it.twoHands = (cat == 5) ? rolIsDwStaffTwoHanded(sub) : isWeaponTwoHanded(cat, sub);
+    if (cat == 4) it.twoHands = false;
+    if (cat == 5 && (rolIsSumStickSub(sub) || rolIsSumBookSub(sub))) it.twoHands = false;
+    it.eligible = true;
+    return it;
 }
 
 static ROLGearItem rolReadPacket(void *packet, ROLHeroClass cls) {
@@ -632,13 +660,26 @@ static ROLDkCombatChoice rolEvaluateDkCombatCombo(void *self, void *login, ROLSe
         return base;
     };
 
+    // Fast pure-byte weapon scan (ZERO MuItem_FromPacket inside 0.75s combat tick!)
     for (uint32_t s = 0; s < inv.count; ++s) {
         if (s > 1 && s < 12) continue;
-        DkGear g = readDkGearPacket(inv.items[s]);
-        if (!g.mainWeapon()) continue;
-        if (s >= 12 && !inv.canEquip(g)) continue;
-        int d = effDmgOf(g);
-        if (g.spear()) {
+        void *pkt = inv.items[s];
+        if ((uintptr_t)pkt < 0x100000000) continue;
+        int16_t t = getItemTypeFromByteObj(pkt);
+        if (t < 0 || t >= 4 * 512) continue;
+        int cat = t / 512, sub = t % 512;
+        if (!isDkBuildClassGear(cat, sub) || t == 0) continue;
+        const uint8_t *raw = (const uint8_t *)((uintptr_t)pkt + 0x20);
+        bool hasSk = (raw[1] & 0x80) != 0;
+        if (!hasSk) continue;
+        if (s >= 12 && !canHeroCurrentlyEquipByteObj(login, cfg, pkt, NULL, NULL)) continue;
+        int iLvl = (raw[1] >> 3) & 0x0F;
+        bool hasLk = (raw[1] & 0x04) != 0;
+        int opt3 = (raw[1] & 0x03) + ((raw[3] & 0x40) ? 4 : 0);
+        bool isExc = (raw[3] & 0x3F) != 0;
+        DkWeaponTier tier = getDkWeaponTier(t, nil);
+        int d = 35 + (int)tier * 28 + sub * 3 + iLvl * 6 + opt3 * 4 + (hasLk ? 8 : 0) + (isExc ? 32 : 0);
+        if (cat == 3) {
             if (d > bestSpearDmg) { bestSpearDmg = d; bestSpearSlot = (int)s; }
         } else {
             if (d > bestOtherDmg) { bestOtherDmg = d; bestOtherSlot = (int)s; }
@@ -912,9 +953,6 @@ static inline bool rolHeroHasStarterWeaponEquipped(void *login, ROLSettings *cfg
     ROLHeroState st(login, cfg);
     if (!st.items) return false;
     for (int hand = 0; hand < 2; ++hand) {
-        ROLGearItem w = rolReadPacket(st.items[hand], st.cls);
-        if (w.isWeapon(st.cls)) return true;
-        // Fallback: any non-quiver weapon category in hands
         int16_t t = ((uintptr_t)st.items[hand] >= 0x100000000) ? getItemTypeFromByteObj(st.items[hand]) : -1;
         if (t >= 0) {
             int c = t / 512;
@@ -1511,29 +1549,27 @@ static int rolGetSmartStatForClass(void *login, ROLSettings *cfg) {
     return -1; // ELF keeps its dedicated crossbow/bow stat logic
 }
 
-// Check if a bag item is a pending upgrade for DW / MG / DL / SUM (protect from selling & stashing)
+// Check if a bag item is a pending upgrade for DW / MG / DL / SUM (fast zero-alloc path, safe in hot bag scans!)
 static bool rolKeepMultiClassBagGear(void *login, ROLSettings *cfg, void *packet, int selfBagSlot) {
+    (void)selfBagSlot;
     ROLHeroState st(login, cfg);
     if (!st.items || st.cls == ROLHeroClass::Unknown || st.cls == ROLHeroClass::DK || st.cls == ROLHeroClass::ELF) return false;
-    ROLGearItem g = rolReadPacket(packet, st.cls);
-    if (!st.canPlan(g)) return false;
-    if (st.missingPoints(g) > 160) return false;
+    ROLGearItem g = rolReadPacketFast(packet, st.cls);
+    if (!g.eligible) return false;
 
     if (g.isWeapon(st.cls)) {
-        ROLGearItem eq0 = rolReadPacket(st.items[0], st.cls);
-        if (!rolIsBetterWeapon(g, eq0, st.cls, st.path)) return false;
-        return true;
+        ROLGearItem eq0 = rolReadPacketFast(st.items[0], st.cls);
+        return rolIsBetterWeapon(g, eq0, st.cls, st.path);
     }
     if (g.isOffhand(st.cls) && st.path == ROLWeaponPath::OneHanded) {
-        ROLGearItem eq1 = rolReadPacket(st.items[1], st.cls);
-        if (rolScoreOffhand(g, st.cls) <= rolScoreOffhand(eq1, st.cls)) return false;
-        return true;
+        ROLGearItem eq1 = rolReadPacketFast(st.items[1], st.cls);
+        return rolScoreOffhand(g, st.cls) > rolScoreOffhand(eq1, st.cls);
     }
     if (g.isArmor(st.cls)) {
         int p = g.cat - 7;
         if (p >= 0 && p < 5) {
-            ROLGearItem eq = rolReadPacket(st.items[2 + p], st.cls);
-            if (rolIsBetterArmor(g, eq, st.cls)) return true;
+            ROLGearItem eq = rolReadPacketFast(st.items[2 + p], st.cls);
+            return rolIsBetterArmor(g, eq, st.cls);
         }
     }
     return false;
@@ -1571,42 +1607,44 @@ static bool rolWantsGroundDropForAllClasses(void *self, void *login, ROLSettings
         return inv.items && (countDkBuildBagItem(inv, type) + countDkPShopItem(login, type, false)) < 5;
     }
 
-    // 3. Class-matching upgrades (Weapons, Shields/Offhand Books, Armor) better than equipped & bag
+    // 3. Class-matching upgrades (Weapons, Shields/Offhand Books, Armor) — ZERO MuItem_FromPacket calls on bag slots!
     if (cat <= 11) {
+        ROLHeroClass cls = rolGetHeroClass(cfg);
+        if (cls == ROLHeroClass::Unknown || !rolIsGearForClass(cls, cat, sub)) return false;
         ROLHeroState st(login, cfg);
-        if (!st.items || st.cls == ROLHeroClass::Unknown) return false;
-        ROLGearItem drop = rolReadMuItem(muItem, st.cls);
+        if (!st.items) return false;
+        ROLGearItem drop = rolReadMuItem(muItem, cls);
         if (!st.canPlan(drop) || st.missingPoints(drop) > 160) return false;
 
-        if (drop.isWeapon(st.cls)) {
-            ROLGearItem bestW = rolReadPacket(st.items[0], st.cls);
-            if (st.cls == ROLHeroClass::ELF) {
-                ROLGearItem eq1 = rolReadPacket(st.items[1], st.cls);
-                if (rolIsBetterWeapon(eq1, bestW, st.cls, st.path)) bestW = eq1;
+        if (drop.isWeapon(cls)) {
+            ROLGearItem bestW = rolReadPacketFast(st.items[0], cls);
+            if (cls == ROLHeroClass::ELF) {
+                ROLGearItem eq1 = rolReadPacketFast(st.items[1], cls);
+                if (rolIsBetterWeapon(eq1, bestW, cls, st.path)) bestW = eq1;
             }
             for (uint32_t s = 12; s < st.count; ++s) {
-                ROLGearItem b = rolReadPacket(st.items[s], st.cls);
-                if (b.isWeapon(st.cls) && rolIsBetterWeapon(b, bestW, st.cls, st.path)) bestW = b;
+                ROLGearItem b = rolReadPacketFast(st.items[s], cls);
+                if (b.isWeapon(cls) && rolIsBetterWeapon(b, bestW, cls, st.path)) bestW = b;
             }
-            return rolIsBetterWeapon(drop, bestW, st.cls, st.path);
+            return rolIsBetterWeapon(drop, bestW, cls, st.path);
         }
-        if (drop.isOffhand(st.cls) && st.path == ROLWeaponPath::OneHanded) {
-            ROLGearItem bestO = rolReadPacket(st.items[1], st.cls);
+        if (drop.isOffhand(cls) && st.path == ROLWeaponPath::OneHanded) {
+            ROLGearItem bestO = rolReadPacketFast(st.items[1], cls);
             for (uint32_t s = 12; s < st.count; ++s) {
-                ROLGearItem b = rolReadPacket(st.items[s], st.cls);
-                if (b.isOffhand(st.cls) && rolScoreOffhand(b, st.cls) > rolScoreOffhand(bestO, st.cls)) bestO = b;
+                ROLGearItem b = rolReadPacketFast(st.items[s], cls);
+                if (b.isOffhand(cls) && rolScoreOffhand(b, cls) > rolScoreOffhand(bestO, cls)) bestO = b;
             }
-            return rolScoreOffhand(drop, st.cls) > rolScoreOffhand(bestO, st.cls);
+            return rolScoreOffhand(drop, cls) > rolScoreOffhand(bestO, cls);
         }
-        if (drop.isArmor(st.cls)) {
+        if (drop.isArmor(cls)) {
             int p = drop.cat - 7;
             if (p >= 0 && p < 5) {
-                ROLGearItem bestA = rolReadPacket(st.items[2 + p], st.cls);
+                ROLGearItem bestA = rolReadPacketFast(st.items[2 + p], cls);
                 for (uint32_t s = 12; s < st.count; ++s) {
-                    ROLGearItem b = rolReadPacket(st.items[s], st.cls);
-                    if (b.isArmor(st.cls) && b.cat == drop.cat && rolIsBetterArmor(b, bestA, st.cls)) bestA = b;
+                    ROLGearItem b = rolReadPacketFast(st.items[s], cls);
+                    if (b.isArmor(cls) && b.cat == drop.cat && rolIsBetterArmor(b, bestA, cls)) bestA = b;
                 }
-                return rolIsBetterArmor(drop, bestA, st.cls);
+                return rolIsBetterArmor(drop, bestA, cls);
             }
         }
     }
