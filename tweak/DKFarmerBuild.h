@@ -590,10 +590,13 @@ static void manageDkBuildPetsAndPShop(void *self, void *login, ROLSettings *cfg,
     bool knowsImpale = (GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 47) >= 0);
     bool knowsDeathStab = (GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 43) >= 0);
 
-    // Smart combat decision: Ride Uniria + Impale ONLY when Uniria+Impale beats walking Weapon Skill + Satan
-    // (Uniria mobility advantage wins unless Weapon Skill + Satan deals substantially higher damage!).
-    bool wantsUniria = uniriaAllowedMap && hasImpaleWeapon && knowsImpale && !knowsDeathStab &&
-                       rolEvaluateDkImpalePreferred(self, login, cfg);
+    // iOS Crash Guard: Casting Impale (47) while mounted on Horn of Uniria crashes the iOS Unity client!
+    // Never mount Horn of Uniria automatically; always use Satan + Weapon Skill / Twisting Slash / Death Stab.
+    (void)uniriaAllowedMap;
+    (void)hasImpaleWeapon;
+    (void)knowsImpale;
+    (void)knowsDeathStab;
+    bool wantsUniria = false;
 
     // Scan main bag & Personal Shop for active Uniria (13:2) and Satan (13:1).
     int bagUniriaCount = 0, bagSatanCount = 0;
@@ -737,40 +740,38 @@ static void manageDkBuildPetsAndPShop(void *self, void *login, ROLSettings *cfg,
 }
 
 static bool isDkImpaleReady(void *self, const DkInventory &inventory, const DkGear &main) {
-    if (!self || !GameBootstrap_SkillIndexOf) return false;
-    if (GameBootstrap_SkillIndexOf(self, 47) < 0) return false; // Must have learned Impale
-    if (!main.mainWeapon() || !main.spear()) return false;      // Impale requires a Spear (Serpent Spear / Great Scythe / Bill of Balrog)
-    if (!isDkUniriaAllowed(self)) return false;
-    void *pet = inventory.items ? inventory.items[8] : nullptr;
-    bool mountedUniria = (uintptr_t)pet >= 0x100000000 &&
-                         getItemTypeFromByteObj(pet) == 13 * 512 + 2 &&
-                         ((const uint8_t *)pet)[0x22] > 0;
-    if (!mountedUniria) return false;
-    void *login = getLoginClient(self);
-    if ((uintptr_t)login >= 0x100000000 && g_offset_login_curMp > 0 && g_offset_login_maxMp > 0) {
-        int curMp = *(int32_t *)((uintptr_t)login + g_offset_login_curMp);
-        int maxMp = *(int32_t *)((uintptr_t)login + g_offset_login_maxMp);
-        if (maxMp >= 8 && curMp < 8) return false;
-    }
-    return getHeroMpPercent() > 0.0f;
+    // Disabled on iOS: Impale (47) while mounted on Horn of Uniria crashes the iOS client.
+    (void)self;
+    (void)inventory;
+    (void)main;
+    return false;
 }
 
 static int dkHelperBuildSkill(void *self, ROLSettings *cfg) {
     auto knows = [self](int skill) { return skill > 0 && GameBootstrap_SkillIndexOf(self, skill) >= 0; };
     // Goal: once Death Stab (43) is learned, switch to Death Stab immediately.
     if (knows(43)) return 43;
+    // Secondary AOE skill: Twisting Slash (41) if learned and hero has Mana (safe, never crashes like Impale 47).
+    if (knows(41)) {
+        void *login = getLoginClient(self);
+        bool hasMp = true;
+        if ((uintptr_t)login >= 0x100000000 && g_offset_login_curMp > 0 && g_offset_login_maxMp > 0) {
+            int curMp = *(int32_t *)((uintptr_t)login + g_offset_login_curMp);
+            int maxMp = *(int32_t *)((uintptr_t)login + g_offset_login_maxMp);
+            if (maxMp >= 12 && curMp < 10) hasMp = false;
+        }
+        if (hasMp && getHeroMpPercent() > 0.0f) return 41;
+    }
     DkInventory inventory(getLoginClient(self), cfg);
     if (!inventory.items) return 0;
     DkGear main = readDkGearPacket(inventory.items[0]);
-    // First priority combo: Uniria + Impale + Spear when smart combat evaluator prefers Uniria+Impale over walking Weapon+Satan.
-    if (isDkImpaleReady(self, inventory, main) && rolEvaluateDkImpalePreferred(self, getLoginClient(self), cfg)) return 47;
-    // Fallback when Impale cannot be used (early stage, no Uniria, no-Uniria map, or non-spear like Crystal Morning Star / Crystal Sword before Death Stab): use equipped weapon Skill.
+    // Safe fallback (NEVER Impale 47): use equipped weapon Skill + Satan!
     if (!main.mainWeapon()) {
         DkGear offhand = readDkGearPacket(inventory.items[1]);
         if (offhand.mainWeapon() || (offhand.kriss() && offhand.skill)) main = offhand;
     }
     if (!main.mainWeapon() && !(main.kriss() && main.skill)) return 0;
-    if (knows(main.skillId)) return main.skillId;
+    if (main.skillId != 47 && knows(main.skillId)) return main.skillId;
     for (int skill : {22, 23, 21, 20, 19, 56}) {
         if (knows(skill)) return skill;
     }
@@ -1683,8 +1684,8 @@ static bool hook_DkHelperDropFilter(void *self, void *arg, const void *method) {
                         // Horn of Uniria: nhặt tối đa 5 con (tính cả túi + Shop cá nhân)
                         return inventory.items && (countDkBuildBagItem(inventory, type) + countDkPShopItem(login, type, false)) < 5;
                     }
-                    if (type == 12 * 512 + 13 || type == 12 * 512 + 19) {
-                        // Orb of Impale (12:13) & Orb of Death Stab (12:19): nhặt nếu chưa học & chưa có trong túi
+                    if (type == 12 * 512 + 7 || type == 12 * 512 + 19) {
+                        // Orb of Twisting Slash (12:7) & Orb of Death Stab (12:19) (skip Impale 12:13 due to iOS Impale crash!)
                         return isUnlearnedOrbWantedByHero(self, login, 12, sub, nil, cfg, -1, nullptr);
                     }
                     // Vũ khí & Giáp phù hợp class DK (mạnh hơn đồ đang mặc & đang có trong túi)

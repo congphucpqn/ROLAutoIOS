@@ -622,88 +622,11 @@ struct ROLDkCombatChoice {
 
 static ROLDkCombatChoice rolEvaluateDkCombatCombo(void *self, void *login, ROLSettings *cfg) {
     ROLDkCombatChoice res;
-    if (!self || (uintptr_t)login < 0x100000000 || !cfg) return res;
-    DkInventory inv(login, cfg);
-    if (!inv.items) return res;
-
-    bool knowsDeathStab = (GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 43) >= 0);
-    if (knowsDeathStab) return res; // Death Stab Lv160+ always takes priority!
-
-    bool knowsImpale = (GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 47) >= 0);
-    bool targetNoHorn = [cfg.currentMapName containsString:@"Atlans"] || [cfg.targetMapName containsString:@"Atlans"] ||
-                        [cfg.currentMapName localizedCaseInsensitiveContainsString:@"Tarkan"] ||
-                        [cfg.targetMapName localizedCaseInsensitiveContainsString:@"Tarkan"] ||
-                        [cfg.currentMapName localizedCaseInsensitiveContainsString:@"Icarus"] ||
-                        [cfg.targetMapName localizedCaseInsensitiveContainsString:@"Icarus"];
-    bool uniriaMapOk = isDkUniriaAllowed(self) && !targetNoHorn;
-    if (!knowsImpale || !uniriaMapOk) return res;
-
-    // Check Uniria & Satan availability across Slot 8, Bag, and Personal Shop
-    bool hasUniria = false, hasSatan = false;
-    void *s8 = inv.items[8];
-    if ((uintptr_t)s8 >= 0x100000000 && ((const uint8_t *)s8)[0x22] > 0) {
-        int16_t t8 = getItemTypeFromByteObj(s8);
-        if (t8 == 13 * 512 + 2) hasUniria = true;
-        else if (t8 == 13 * 512 + 1) hasSatan = true;
-    }
-    if (!hasUniria) hasUniria = (countDkBuildBagItem(inv, 13 * 512 + 2) + countDkPShopItem(login, 13 * 512 + 2, true)) > 0;
-    if (!hasSatan) hasSatan = (countDkBuildBagItem(inv, 13 * 512 + 1) + countDkPShopItem(login, 13 * 512 + 1, true)) > 0;
-    if (!hasUniria) return res;
-
-    // Find best equippable Spear (for Impale) and best equippable overall Weapon (for Weapon Skill + Satan)
-    int bestSpearDmg = -1, bestSpearSlot = -1;
-    int bestOtherDmg = -1, bestOtherSlot = -1;
-
-    auto effDmgOf = [](const DkGear &g) -> int {
-        int base = (g.damage > 0) ? g.damage : (35 + (int)g.tier * 28 + g.itemLevel * 6);
-        base += g.option * 4 + (g.luck ? 8 : 0) + (g.excellent ? 32 : 0);
-        return base;
-    };
-
-    // Fast pure-byte weapon scan (ZERO MuItem_FromPacket inside 0.75s combat tick!)
-    for (uint32_t s = 0; s < inv.count; ++s) {
-        if (s > 1 && s < 12) continue;
-        void *pkt = inv.items[s];
-        if ((uintptr_t)pkt < 0x100000000) continue;
-        int16_t t = getItemTypeFromByteObj(pkt);
-        if (t < 0 || t >= 4 * 512) continue;
-        int cat = t / 512, sub = t % 512;
-        if (!isDkBuildClassGear(cat, sub) || t == 0) continue;
-        const uint8_t *raw = (const uint8_t *)((uintptr_t)pkt + 0x20);
-        bool hasSk = (raw[1] & 0x80) != 0;
-        if (!hasSk) continue;
-        if (s >= 12 && !canHeroCurrentlyEquipByteObj(login, cfg, pkt, NULL, NULL)) continue;
-        int iLvl = (raw[1] >> 3) & 0x0F;
-        bool hasLk = (raw[1] & 0x04) != 0;
-        int opt3 = (raw[1] & 0x03) + ((raw[3] & 0x40) ? 4 : 0);
-        bool isExc = (raw[3] & 0x3F) != 0;
-        DkWeaponTier tier = getDkWeaponTier(t, nil);
-        int d = 35 + (int)tier * 28 + sub * 3 + iLvl * 6 + opt3 * 4 + (hasLk ? 8 : 0) + (isExc ? 32 : 0);
-        if (cat == 3) {
-            if (d > bestSpearDmg) { bestSpearDmg = d; bestSpearSlot = (int)s; }
-        } else {
-            if (d > bestOtherDmg) { bestOtherDmg = d; bestOtherSlot = (int)s; }
-        }
-    }
-
-    res.spearSlot = bestSpearSlot;
-    res.bestNonSpearSlot = bestOtherSlot;
-    if (bestSpearSlot < 0) return res;
-
-    // Effective DPS comparison:
-    // - Uniria + Impale gets 1.25x mobility clear-speed factor (runs fast between mobs!)
-    // - Walking Weapon Skill + Satan gets 1.30x Satan raw damage boost
-    // - Weapon Skill + Satan ONLY beats Uniria + Impale if its effective score is > 20% higher ("dmg to hơn hẳn")!
-    float impaleEff = (float)bestSpearDmg * 1.25f;
-    float satanEff = (bestOtherSlot >= 0) ? ((float)bestOtherDmg * (hasSatan ? 1.30f : 1.00f)) : 0.0f;
-
-    if (bestOtherSlot >= 0 && satanEff > impaleEff * 1.20f) {
-        res.useImpaleUniria = false;
-        res.desiredWeaponSlot = bestOtherSlot;
-    } else {
-        res.useImpaleUniria = true;
-        res.desiredWeaponSlot = bestSpearSlot;
-    }
+    // iOS Crash Guard: Impale (47) + Horn of Uniria crashes the iOS game client.
+    // Always keep Weapon Skill / Twisting Slash / Death Stab + Satan instead of Impale.
+    (void)self;
+    (void)login;
+    (void)cfg;
     return res;
 }
 
@@ -752,11 +675,10 @@ static bool rolResolveClassSkillItemInfo(int cat, int sub, NSString *itemName, R
         else if (sub == 18 || [nm containsString:@"nova"] || [nm containsString:@"bùng nổ"]) { skId = 40; reqEne = 458; reqC2 = true; }
         else if (sub == 28 || [nm containsString:@"wizardry"] || [nm containsString:@"magic power"]) { skId = 233; reqEne = 220; reqC2 = true; }
     } else if (cls == ROLHeroClass::MG) {
-        // Combat STR-MG targeting Fire Slash (55) + Twisting Slash (41) + Impale (47) + Flame Strike (236)
+        // Combat STR-MG targeting Fire Slash (55) + Twisting Slash (41) + Flame Strike (236) (skip Impale 47 due to iOS crash!)
         if (cat == 12) {
             if (sub == 16 || [nm containsString:@"fire slash"] || [nm containsString:@"chém lửa"]) { skId = 55; reqLvl = 100; }
             else if (sub == 7 || [nm containsString:@"twisting"] || [nm containsString:@"xoay kiếm"]) { skId = 41; reqLvl = 80; }
-            else if (sub == 13 || [nm containsString:@"impale"] || [nm containsString:@"đâm gió"]) { skId = 47; reqLvl = 28; }
             else if (sub == 46 || sub == 47 || [nm containsString:@"flame strike"]) { skId = 236; reqLvl = 220; }
         }
     } else if (cls == ROLHeroClass::DL) {
@@ -894,8 +816,7 @@ static int rolSelectHelperMainSkillForClass(void *bootstrap, ROLSettings *cfg) {
             return 55;
         }
         if (weaponSk > 0) return weaponSk;
-        if (knows(41)) return 41; // Twisting Slash fallback
-        if (knows(47)) return 47; // Impale fallback
+        if (knows(41)) return 41; // Twisting Slash fallback (never Impale 47!)
         return 0;
     }
 

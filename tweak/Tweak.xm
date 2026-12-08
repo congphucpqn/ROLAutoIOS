@@ -437,49 +437,59 @@ static inline bool isHelperRunning(void *self) {
 // File Logger for live debugging via SSH
 static char s_crashLogPath[512] = {0};
 
+static void rol_write_crash_fd(int fd, int sig, siginfo_t *info, void *uap) {
+    if (fd < 0) return;
+    uint64_t unityBase = 0;
+    uint64_t tweakBase = 0;
+    uint32_t imgCount = _dyld_image_count();
+    for (uint32_t i = 0; i < imgCount; i++) {
+        const char *iname = _dyld_get_image_name(i);
+        if (!iname) continue;
+        if (strstr(iname, "UnityFramework")) unityBase = (uint64_t)_dyld_get_image_header(i);
+        else if (strstr(iname, "ROLAutoPlay")) tweakBase = (uint64_t)_dyld_get_image_header(i);
+    }
+    ucontext_t *uc = (ucontext_t *)uap;
+    uint64_t pc = uc ? (uint64_t)uc->uc_mcontext->__ss.__pc : 0;
+    uint64_t lr = uc ? (uint64_t)uc->uc_mcontext->__ss.__lr : 0;
+    uint64_t sp = uc ? (uint64_t)uc->uc_mcontext->__ss.__sp : 0;
+    uint64_t fp = uc ? (uint64_t)uc->uc_mcontext->__ss.__fp : 0;
+    uint64_t x0 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[0] : 0;
+    uint64_t x1 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[1] : 0;
+    uint64_t x2 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[2] : 0;
+    uint64_t x4 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[4] : 0;
+    uint64_t faultAddr = info ? (uint64_t)info->si_addr : 0;
+    dprintf(fd,
+            "\n[ROLAuto CRASH] sig=%d code=%d fault=0x%llx pc=0x%llx (u+0x%llx / t+0x%llx) lr=0x%llx (u+0x%llx / t+0x%llx) sp=0x%llx fp=0x%llx x0=0x%llx x1=0x%llx x2=0x%llx x4=0x%llx unity=0x%llx tweak=0x%llx\n",
+            sig, info ? info->si_code : -1,
+            (unsigned long long)faultAddr,
+            (unsigned long long)pc,
+            (unsigned long long)(unityBase && pc >= unityBase ? pc - unityBase : 0),
+            (unsigned long long)(tweakBase && pc >= tweakBase ? pc - tweakBase : 0),
+            (unsigned long long)lr,
+            (unsigned long long)(unityBase && lr >= unityBase ? lr - unityBase : 0),
+            (unsigned long long)(tweakBase && lr >= tweakBase ? lr - tweakBase : 0),
+            (unsigned long long)sp, (unsigned long long)fp,
+            (unsigned long long)x0, (unsigned long long)x1, (unsigned long long)x2, (unsigned long long)x4,
+            (unsigned long long)unityBase, (unsigned long long)tweakBase);
+    void *frames[24];
+    int nframes = backtrace(frames, 24);
+    if (nframes > 0) {
+        backtrace_symbols_fd(frames, nframes, fd);
+    }
+}
+
 static void rol_crash_handler(int sig, siginfo_t *info, void *uap) {
     if (s_crashLogPath[0]) {
         int fd = open(s_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) {
-            uint64_t unityBase = 0;
-            uint64_t tweakBase = 0;
-            uint32_t imgCount = _dyld_image_count();
-            for (uint32_t i = 0; i < imgCount; i++) {
-                const char *iname = _dyld_get_image_name(i);
-                if (!iname) continue;
-                if (strstr(iname, "UnityFramework")) unityBase = (uint64_t)_dyld_get_image_header(i);
-                else if (strstr(iname, "ROLAutoPlay")) tweakBase = (uint64_t)_dyld_get_image_header(i);
-            }
-            ucontext_t *uc = (ucontext_t *)uap;
-            uint64_t pc = uc ? (uint64_t)uc->uc_mcontext->__ss.__pc : 0;
-            uint64_t lr = uc ? (uint64_t)uc->uc_mcontext->__ss.__lr : 0;
-            uint64_t sp = uc ? (uint64_t)uc->uc_mcontext->__ss.__sp : 0;
-            uint64_t fp = uc ? (uint64_t)uc->uc_mcontext->__ss.__fp : 0;
-            uint64_t x0 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[0] : 0;
-            uint64_t x1 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[1] : 0;
-            uint64_t x2 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[2] : 0;
-            uint64_t x4 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[4] : 0;
-            uint64_t faultAddr = info ? (uint64_t)info->si_addr : 0;
-            dprintf(fd,
-                    "\n[ROLAuto CRASH] sig=%d code=%d fault=0x%llx pc=0x%llx (u+0x%llx / t+0x%llx) lr=0x%llx (u+0x%llx / t+0x%llx) sp=0x%llx fp=0x%llx x0=0x%llx x1=0x%llx x2=0x%llx x4=0x%llx unity=0x%llx tweak=0x%llx\n",
-                    sig, info ? info->si_code : -1,
-                    (unsigned long long)faultAddr,
-                    (unsigned long long)pc,
-                    (unsigned long long)(unityBase && pc >= unityBase ? pc - unityBase : 0),
-                    (unsigned long long)(tweakBase && pc >= tweakBase ? pc - tweakBase : 0),
-                    (unsigned long long)lr,
-                    (unsigned long long)(unityBase && lr >= unityBase ? lr - unityBase : 0),
-                    (unsigned long long)(tweakBase && lr >= tweakBase ? lr - tweakBase : 0),
-                    (unsigned long long)sp, (unsigned long long)fp,
-                    (unsigned long long)x0, (unsigned long long)x1, (unsigned long long)x2, (unsigned long long)x4,
-                    (unsigned long long)unityBase, (unsigned long long)tweakBase);
-            void *frames[24];
-            int nframes = backtrace(frames, 24);
-            if (nframes > 0) {
-                backtrace_symbols_fd(frames, nframes, fd);
-            }
+            rol_write_crash_fd(fd, sig, info, uap);
             close(fd);
         }
+    }
+    int fdTmp = open("/private/var/tmp/rol_crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fdTmp >= 0) {
+        rol_write_crash_fd(fdTmp, sig, info, uap);
+        close(fdTmp);
     }
     signal(sig, SIG_DFL);
     raise(sig);
@@ -8014,20 +8024,12 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
             // định kỳ khi đang render 3D (đặc biệt hiệu ứng cận chiến DK) dễ gây BIF0 page fault treo cứng Metal GPU!
             ROL_Log(@"[ROLAuto Smooth] 🧹 Chế độ an toàn 2GB/A9: Đã dọn NSURLCache (tránh ép GC/GPU mid-frame gây BIF0 fault)!");
         } else {
-            static NSTimeInterval s_lastUnloadAssetsAt = 0;
-            NSTimeInterval nowTrim = [NSDate timeIntervalSinceReferenceDate];
-            bool allowHeavyUnload = !triggerDaemonSystemPurge && !bsOn && !isHeroActivelyTakingDamage() &&
-                                    (s_lastUnloadAssetsAt == 0 || (nowTrim - s_lastUnloadAssetsAt >= 1800.0));
+            // Tránh gọi UnloadUnusedAssets khi đang render 3D (dễ giải phóng nhầm mesh/VFX đang dùng bởi thú cưỡi / skill Impale!).
             @try {
                 if (SystemGC_Collect) SystemGC_Collect();
-                if (allowHeavyUnload && UnityResources_UnloadUnusedAssets) {
-                    s_lastUnloadAssetsAt = nowTrim;
-                    UnityResources_UnloadUnusedAssets();
-                }
             } @catch (id ex) {}
             malloc_zone_pressure_relief(NULL, 0);
-            ROL_Log(@"[ROLAuto Smooth] 🧹 Đã Clear RAM game (NSURLCache + GC%s + malloc relief%s)!",
-                    allowHeavyUnload ? " + UnloadUnusedAssets" : "",
+            ROL_Log(@"[ROLAuto Smooth] 🧹 Đã Clear RAM game an toàn (NSURLCache + GC + malloc relief%s)!",
                     triggerDaemonSystemPurge ? " + System Apps/Bloat" : "");
         }
     }
@@ -8035,44 +8037,28 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
     if (!cfg || !cfg.ultraSmoothMode) return;
 
     @try {
-        // 1. Chỉ áp dụng QualitySettings ĐÚNG 1 LẦN mỗi phiên chạy.
-        // Trên máy 2GB/A9 (iPhone 6s): KHÔNG gọi set_skinWeights(1) hay set_globalTextureMipmapLimit(1) vì ép rebuild
-        // vertex/texture buffers trong Metal mid-game là nguyên nhân chính gây BIF0 page fault (đặc biệt với skill DK)!
-        // Dùng vSyncCount = 0 để targetFrameRate kiểm soát nhịp khung hình sạch, không kẹt triple-buffer Metal.
+        // 1. Chỉ áp dụng các thiết lập QualitySettings AN TOÀN 100% đúng 1 lần mỗi phiên chạy:
+        //    TUYỆT ĐỐI KHÔNG gọi set_skinWeights(1), set_softParticles, set_lodBias, set_particleRaycastBudget,
+        //    hay Camera.set_useOcclusionCulling(true) trên BẤT KỲ thiết bị nào (kể cả máy >=3GB RAM) vì ép rebuild
+        //    skinned-mesh/particle pipeline trong Metal mid-game gây crash khi cưỡi thú (Horn of Uniria) hoặc dùng Impale!
         if (!s_qualitySettingsAppliedOnce) {
             s_qualitySettingsAppliedOnce = true;
             if (UnityQualitySettings_set_vSyncCount) {
                 UnityQualitySettings_set_vSyncCount(0);
             }
             if (UnityQualitySettings_set_shadows) UnityQualitySettings_set_shadows(0);
-            if (UnityQualitySettings_set_softParticles) UnityQualitySettings_set_softParticles(false);
             if (UnityQualitySettings_set_antiAliasing) UnityQualitySettings_set_antiAliasing(0);
-            if (UnityQualitySettings_set_pixelLightCount) UnityQualitySettings_set_pixelLightCount(0);
-            if (UnityQualitySettings_set_anisotropicFiltering) UnityQualitySettings_set_anisotropicFiltering(0);
             if (UnityQualitySettings_set_realtimeReflectionProbes) UnityQualitySettings_set_realtimeReflectionProbes(false);
-            if (!g_isLegacyLowRamDevice && UnityQualitySettings_set_skinWeights) {
-                UnityQualitySettings_set_skinWeights(1);
-            }
-            if (g_isLegacyLowRamDevice) {
-                if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.70f);
-                if (UnityQualitySettings_set_particleRaycastBudget) UnityQualitySettings_set_particleRaycastBudget(4);
-            } else if (g_realPhysicalMemoryBytes > 0 && g_realPhysicalMemoryBytes <= 3300ULL * 1024ULL * 1024ULL) {
-                // Máy 3GB RAM (iPhone 7+/8+/X): giảm nhẹ LOD & particle budget để giữ dư RAM khi trade ở Noria đông người
-                if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.75f);
-                if (UnityQualitySettings_set_particleRaycastBudget) UnityQualitySettings_set_particleRaycastBudget(8);
-            }
 
             if (UnityCamera_get_main) {
                 void *mainCam = UnityCamera_get_main();
                 if (mainCam && (uintptr_t)mainCam > 0x100000000) {
                     if (UnityCamera_set_allowHDR) UnityCamera_set_allowHDR(mainCam, false);
                     if (UnityCamera_set_allowMSAA) UnityCamera_set_allowMSAA(mainCam, false);
-                    if (UnityCamera_set_useOcclusionCulling) UnityCamera_set_useOcclusionCulling(mainCam, true);
                 }
             }
-            ROL_Log(@"[ROLAuto Smooth] ⚙️ Đã khóa cấu hình đồ họa nhẹ 1 lần (legacy2GB=%d, vSync=0, skinMutate=%d, lod=%.2f)!",
-                    (int)g_isLegacyLowRamDevice, (int)(!g_isLegacyLowRamDevice),
-                    g_isLegacyLowRamDevice ? 0.70f : 1.0f);
+            ROL_Log(@"[ROLAuto Smooth] ⚙️ Đã khóa cấu hình đồ họa siêu mượt AN TOÀN 1 lần (legacy2GB=%d, vSync=0, skinMutate=0, safeVfx=1)!",
+                    (int)g_isLegacyLowRamDevice);
         }
 
         // 2. Khi tạm dừng Auto (!cfg.isBotRunning): trả ngay về 60 FPS để thao tác tay (Warp, nhặt đồ, di chuyển) mượt như game gốc;
@@ -8453,9 +8439,9 @@ static inline void clearBootstrapTargetLock(void *bootstrap) {
 }
 
 // ==============================================================================
-// CHỐNG QUÁI LAG HIỂN THỊ (DESYNC / GHOST MONSTER GUARD - LOCK-FREE & ZERO-IL2CPP IN SEND HOOKS):
-// - Các hook SendSkill/SendAttack/SendDurationSkill CHỈ ghi nhận key mục tiêu vào ring-buffer C thuần (0ms, không gọi IL2CPP/ObjC!)
-// - Toàn bộ kiểm tra NpcManager / dịch 3-4 ô / đổi mục tiêu chạy an toàn 100% trên luồng Unity trong ROLBotStateFarming!
+// CHỐNG QUÁI LAG HIỂN THỊ (DESYNC / GHOST MONSTER GUARD - 100% TRÊN LUỒNG UNITY, ZERO SEND HOOKS):
+// - Theo dõi trực tiếp mục tiêu khóa hiện tại (_helperTarget/_pendingTarget) + trạng thái đang đánh (IsAttacking/_helperWasAttacking)
+// - Mỗi ~0.75s đánh liên tiếp vào CÙNG 1 quái sống tại cùng 1 chỗ = 1 lượt skill (reset ngay khi quái chết hoặc nhân vật di chuyển >= 2 ô)
 // - Mốc 6 lần skill chưa chết -> Dịch chuyển 3-4 ô nhử quái đuổi theo đồng bộ vị trí, rồi quay lại giết!
 // - Mốc 10 lần skill không chết -> Bỏ qua mục tiêu lag 20s & đổi ngay sang mục tiêu khác!
 // ==============================================================================
@@ -8463,19 +8449,13 @@ struct ROLDesyncEntry {
     int key;
     double until;
 };
-struct ROLDesyncHitEvent {
-    int key;
-    double ts;
-};
 static volatile double s_desyncUnityNow = 0.0;
 static ROLDesyncEntry s_desyncBlacklist[16] = {};
-static ROLDesyncHitEvent s_desyncHitQueue[32] = {};
-static volatile uint32_t s_desyncHitWriteIdx = 0;
-static volatile uint32_t s_desyncHitReadIdx = 0;
 static int s_desyncLastMap = -1;
 static int s_desyncTrackKey = -1;
 static int s_desyncHitCount = 0;
-static double s_desyncLastHitAt = 0.0;
+static double s_desyncLastPulseAt = 0.0;
+static TileCoord s_desyncTrackHeroCoord = { 0, 0 };
 static bool s_desyncLureDoneForTrack = false;
 static bool s_desyncLureRequested = false;
 static int s_desyncLureMobKey = -1;
@@ -8489,10 +8469,10 @@ static inline void rolResetDesyncGuardForMap(int curMap) {
     if (curMap >= 0 && curMap != s_desyncLastMap) {
         s_desyncLastMap = curMap;
         memset(s_desyncBlacklist, 0, sizeof(s_desyncBlacklist));
-        s_desyncHitReadIdx = s_desyncHitWriteIdx;
         s_desyncTrackKey = -1;
         s_desyncHitCount = 0;
-        s_desyncLastHitAt = 0.0;
+        s_desyncLastPulseAt = 0.0;
+        s_desyncTrackHeroCoord = { 0, 0 };
         s_desyncLureDoneForTrack = false;
         s_desyncLureRequested = false;
         s_desyncLureMobKey = -1;
@@ -8531,14 +8511,7 @@ static inline bool rolIsDesyncBlacklistedFast(int key) {
 }
 
 static inline void rolEnqueueDesyncHitFast(int targetKey) {
-    if (g_botState != ROLBotStateFarming && g_botState != ROLBotStateNavigatingToSpot) return;
-    if (targetKey < 0) targetKey = rolGetLockedMonsterKey(g_bootstrapInstance);
-    if (targetKey < 0) return;
-    double now = s_desyncUnityNow;
-    if (now <= 0.0) return;
-    uint32_t idx = s_desyncHitWriteIdx;
-    s_desyncHitQueue[idx & 31u] = { targetKey, now };
-    s_desyncHitWriteIdx = idx + 1u;
+    (void)targetKey; // Unhooked legacy stub; live tracking runs on Unity thread in rolTickDesyncGuardOnUnityThread.
 }
 
 static inline void rolBlacklistDesyncTarget(int key, double now, double durationSec) {
@@ -8563,55 +8536,78 @@ static inline void rolBlacklistDesyncTarget(int key, double now, double duration
     s_desyncBlacklist[slot].until = now + durationSec;
 }
 
-static void rolProcessDesyncHitQueueOnUnityThread(void *bootstrap, double now) {
-    if (!bootstrap || (uintptr_t)bootstrap < 0x100000000) {
-        s_desyncHitReadIdx = s_desyncHitWriteIdx;
-        return;
-    }
-    void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcs) : NULL;
-    uint32_t processed = 0;
-    while (s_desyncHitReadIdx != s_desyncHitWriteIdx && processed < 32u) {
-        ROLDesyncHitEvent ev = s_desyncHitQueue[s_desyncHitReadIdx & 31u];
-        s_desyncHitReadIdx++;
-        processed++;
-        int targetKey = ev.key;
-        if (targetKey < 0) continue;
-        if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
-            if (NpcManager_IsPlayerIndex && NpcManager_IsPlayerIndex(npcMgr, targetKey)) continue;
-            if (NpcManager_IsTownNpc && NpcManager_IsTownNpc(npcMgr, targetKey)) continue;
-            if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, targetKey)) {
-                if (s_desyncTrackKey == targetKey) {
-                    s_desyncTrackKey = -1;
-                    s_desyncHitCount = 0;
-                    s_desyncLureDoneForTrack = false;
-                }
-                continue;
-            }
-        }
-        if (s_desyncTrackKey != targetKey || (ev.ts - s_desyncLastHitAt > 4.5)) {
-            s_desyncTrackKey = targetKey;
-            s_desyncHitCount = 1;
-            s_desyncLastHitAt = ev.ts;
-            s_desyncLureDoneForTrack = false;
-            continue;
-        }
-        s_desyncHitCount++;
-        s_desyncLastHitAt = ev.ts;
-        if (s_desyncHitCount == 6 && !s_desyncLureDoneForTrack && !s_desyncLureActive) {
-            s_desyncLureDoneForTrack = true;
-            s_desyncLureMobKey = targetKey;
-            s_desyncLureRequested = true;
-            ROL_Log(@"[ROLAuto DesyncGuard] 👻 Skill mục tiêu key=%d đã 6 lần chưa chết -> Dịch 3-4 ô nhử quái đuổi theo đồng bộ vị trí!", targetKey);
-        } else if (s_desyncHitCount >= 10) {
-            rolBlacklistDesyncTarget(targetKey, now, 20.0);
-            clearBootstrapTargetLock(bootstrap);
-            s_desyncSwitchFromKey = targetKey;
-            s_desyncNeedTargetSwitch = true;
+static void rolTickDesyncGuardOnUnityThread(void *bootstrap, TileCoord heroCoord, double now) {
+    if (!bootstrap || (uintptr_t)bootstrap < 0x100000000 || s_desyncLureActive) return;
+    int targetKey = rolGetLockedMonsterKey(bootstrap);
+    if (targetKey < 0) {
+        if (s_desyncTrackKey >= 0 && (now - s_desyncLastPulseAt) > 2.5) {
             s_desyncTrackKey = -1;
             s_desyncHitCount = 0;
             s_desyncLureDoneForTrack = false;
-            ROL_Log(@"[ROLAuto DesyncGuard] 🔄 Skill mục tiêu key=%d đủ 10 lần không chết -> Bỏ qua 20s & đổi mục tiêu khác!", targetKey);
         }
+        return;
+    }
+
+    // Nếu MU Helper vẫn cố khóa lại mục tiêu đã bị blacklist -> đẩy ngay sang mục tiêu khác!
+    if (rolIsDesyncBlacklistedFast(targetKey)) {
+        clearBootstrapTargetLock(bootstrap);
+        s_desyncSwitchFromKey = targetKey;
+        s_desyncNeedTargetSwitch = true;
+        return;
+    }
+
+    void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcs) : NULL;
+    if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
+        if (NpcManager_IsPlayerIndex && NpcManager_IsPlayerIndex(npcMgr, targetKey)) return;
+        if (NpcManager_IsTownNpc && NpcManager_IsTownNpc(npcMgr, targetKey)) return;
+        if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, targetKey)) {
+            if (s_desyncTrackKey == targetKey) {
+                s_desyncTrackKey = -1;
+                s_desyncHitCount = 0;
+                s_desyncLureDoneForTrack = false;
+            }
+            return;
+        }
+    }
+
+    void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
+    bool isPlrAtk = (player && PlayerController_get_IsAttacking) ? PlayerController_get_IsAttacking(player) : false;
+    bool hlpWasAtk = (g_offset_helperWasAttacking > 0) ? (*(uint8_t *)((uintptr_t)bootstrap + g_offset_helperWasAttacking) != 0) : false;
+    bool isMoving = (player && PlayerController_get_IsMoving) ? PlayerController_get_IsMoving(player) : false;
+    if ((!isPlrAtk && !hlpWasAtk) || isMoving) return;
+
+    // Nếu nhân vật đổi mục tiêu hoặc đã chạy sang vị trí mới (>= 2 ô) hoặc nghỉ quá 4.5s -> bắt đầu đếm lại!
+    int movedDx = abs(heroCoord.x - s_desyncTrackHeroCoord.x);
+    int movedDy = abs(heroCoord.y - s_desyncTrackHeroCoord.y);
+    if (s_desyncTrackKey != targetKey || (now - s_desyncLastPulseAt) > 4.5 ||
+        (s_desyncTrackHeroCoord.x > 0 && (movedDx >= 2 || movedDy >= 2))) {
+        s_desyncTrackKey = targetKey;
+        s_desyncHitCount = 1;
+        s_desyncLastPulseAt = now;
+        s_desyncTrackHeroCoord = heroCoord;
+        s_desyncLureDoneForTrack = false;
+        return;
+    }
+
+    // Mỗi ~0.75s đánh liên tục vào cùng mục tiêu chưa chết = 1 nhịp skill!
+    if (now - s_desyncLastPulseAt < 0.75) return;
+    s_desyncLastPulseAt = now;
+    s_desyncHitCount++;
+
+    if (s_desyncHitCount == 6 && !s_desyncLureDoneForTrack) {
+        s_desyncLureDoneForTrack = true;
+        s_desyncLureMobKey = targetKey;
+        s_desyncLureRequested = true;
+        ROL_Log(@"[ROLAuto DesyncGuard] 👻 Đánh mục tiêu key=%d đã 6 nhịp chưa chết -> Dịch 3-4 ô nhử quái đuổi theo đồng bộ vị trí!", targetKey);
+    } else if (s_desyncHitCount >= 10) {
+        rolBlacklistDesyncTarget(targetKey, now, 20.0);
+        clearBootstrapTargetLock(bootstrap);
+        s_desyncSwitchFromKey = targetKey;
+        s_desyncNeedTargetSwitch = true;
+        s_desyncTrackKey = -1;
+        s_desyncHitCount = 0;
+        s_desyncLureDoneForTrack = false;
+        ROL_Log(@"[ROLAuto DesyncGuard] 🔄 Đánh mục tiêu key=%d đủ 10 nhịp không chết -> Bỏ qua 20s & đổi mục tiêu khác!", targetKey);
     }
 }
 
@@ -9189,21 +9185,27 @@ static void invalidateOwnedSkillScan(void) {
 }
 
 static void syncFarmerHelperMainSkill(void *bootstrap, ROLSettings *cfg) {
-    if (!bootstrap || !s_inGameWorldActive || !cfg.isFarmer ||
+    if (!bootstrap || !s_inGameWorldActive ||
         !g_offset_helperConfig || !g_off_hlp_skillBasicId || !GameBootstrap_SkillIndexOf) return;
-
-    NSTimeInterval now = CACurrentMediaTime();
-    if (now < s_nextFarmerHelperSkillCheck) return;
-    s_nextFarmerHelperSkillCheck = now + 0.75;
 
     void *helper = *(void **)((uintptr_t)bootstrap + g_offset_helperConfig);
     if ((uintptr_t)helper < 0x100000000) return;
 
+    int32_t *mainSkill = (int32_t *)((uintptr_t)helper + g_off_hlp_skillBasicId);
+    // iOS Crash Guard: NEVER leave Impale (47) in MuHelperConfig.SkillBasicID!
+    bool wasImpale = (*mainSkill == 47);
+
+    if (!cfg.isFarmer && !wasImpale) return;
+
+    NSTimeInterval now = CACurrentMediaTime();
+    if (!wasImpale && now < s_nextFarmerHelperSkillCheck) return;
+    s_nextFarmerHelperSkillCheck = now + 0.75;
+
     if (cfg.isBotRunning) {
         int classSkill = rolSelectHelperMainSkillForClass(bootstrap, cfg);
+        if (classSkill == 47) classSkill = 0;
         if (classSkill >= 0) {
-            int32_t *mainSkill = (int32_t *)((uintptr_t)helper + g_off_hlp_skillBasicId);
-            if (!classSkill && (*mainSkill > 0 && *mainSkill != 65535 &&
+            if (!classSkill && (*mainSkill > 0 && *mainSkill != 65535 && *mainSkill != 47 &&
                                 GameBootstrap_SkillIndexOf(bootstrap, *mainSkill) >= 0)) {
                 return;
             }
@@ -9248,18 +9250,17 @@ static void syncFarmerHelperMainSkill(void *bootstrap, ROLSettings *cfg) {
     }
     bool weaponSkill = skill > 0;
     if (!skill) {
-        // Learned skills in descending base damage order.
-        for (int candidate : { 55, 43, 47 }) { // Fire Slash, Death Stab, Impale.
+        // Learned skills in descending base damage order (exclude Impale 47 due to iOS crash).
+        for (int candidate : { 55, 43, 41 }) { // Fire Slash, Death Stab, Twisting Slash.
             if (GameBootstrap_SkillIndexOf(bootstrap, candidate) < 0) continue;
             skill = candidate;
             break;
         }
     }
 
-    int32_t *mainSkill = (int32_t *)((uintptr_t)helper + g_off_hlp_skillBasicId);
     if (*mainSkill == skill) return;
-    // Keep a valid user selection if none of the prioritized skills are available.
-    if (!skill && (*mainSkill <= 0 || *mainSkill == 65535 ||
+    // Keep a valid user selection (except Impale 47) if none of the prioritized skills are available.
+    if (!skill && *mainSkill != 47 && (*mainSkill <= 0 || *mainSkill == 65535 ||
                    GameBootstrap_SkillIndexOf(bootstrap, *mainSkill) >= 0)) return;
     ROL_Log(@"[ROL MU Helper] Main skill %d -> %d (%@)", *mainSkill, skill,
             weaponSkill ? @"vũ khí" : (skill ? @"đã học" : @"đánh thường"));
@@ -32239,7 +32240,7 @@ static void hook_GameBootstrap_Update(void *self) {
                     int skId = -1, reqLvl = 0, reqEne = 0;
                     bool reqC2 = false;
                     if (!rolResolveClassSkillItemInfo(oCat, oSub, oName, cfg, curOrbEne, &skId, &reqLvl, &reqEne, &reqC2)) continue;
-                    if (isDkAutoBuild(cfg) && skId != 43 && skId != 47) continue;
+                    if (isDkAutoBuild(cfg) && skId != 43 && skId != 41) continue; // Death Stab (43) & Twisting Slash (41); skip Impale (47) due to iOS crash!
                     if (!rolIsUnlearnedSkillItemWanted(self, loginClient, oCat, oSub, oName, cfg, (int)os, NULL)) continue;
                     if (reqC2 && !curEvolved) continue;
                     int realStr = 0, realAgi = 0, realEne = 0, realLvl = 0;
@@ -33561,7 +33562,7 @@ run_main_fsm:
             try {
                 @try {
                     rolResetDesyncGuardForMap(curMapForFarm);
-                    rolProcessDesyncHitQueueOnUnityThread(self, now);
+                    rolTickDesyncGuardOnUnityThread(self, cfg.currentCoord, now);
                     if (s_desyncNeedTargetSwitch) {
                         s_desyncNeedTargetSwitch = false;
                         s_desyncLureActive = false;
@@ -41675,6 +41676,27 @@ static BOOL setup_game_hooks() {
     const MethodInfo *mOnGui = p_il2cpp_class_get_method_from_name(bootstrapClass, "OnGUI", 0);
     if (mOnGui && *(void **)mOnGui && !orig_GameBootstrap_OnGUI) {
         ROL_SafeHook(*(void **)mOnGui, (void *)hook_GameBootstrap_OnGUI, (void **)&orig_GameBootstrap_OnGUI, "GameBootstrap.OnGUI");
+    }
+    // Read-only diagnostic scan: log Skill/Magic/Impale/Mount/Effect method names once (zero hooks) so if the stock game binary crashes on remote Impale, we have exact method info in rol_debug.log.
+    if (p_il2cpp_class_get_methods && p_il2cpp_method_get_name) {
+        Il2CppClass *scanCls[3] = { bootstrapClass, loginClass, npcMgrClass };
+        const char *scanNames[3] = { "GameBootstrap", "MuLoginClient", "NpcManager" };
+        int logged = 0;
+        for (int ci = 0; ci < 3 && logged < 45; ++ci) {
+            if (!scanCls[ci]) continue;
+            void *it = NULL;
+            const MethodInfo *mi = NULL;
+            while ((mi = p_il2cpp_class_get_methods(scanCls[ci], &it)) != NULL && logged < 45) {
+                const char *mn = p_il2cpp_method_get_name(mi);
+                if (!mn) continue;
+                if (strstr(mn, "Impale") || strstr(mn, "Magic") || strstr(mn, "Vfx") || strstr(mn, "Effect") ||
+                    strstr(mn, "Mount") || strstr(mn, "Uniria") || strstr(mn, "OnSkill") || strstr(mn, "PlaySkill")) {
+                    uint32_t pc = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(mi) : 0;
+                    ROL_Log(@"[ROLDiag] %s.%s(%u) fn=%p", scanNames[ci], mn, pc, *(void **)mi);
+                    logged++;
+                }
+            }
+        }
     }
     g_hooks_installed = YES;
     ROL_Log(@"[ROLAuto] >>> GameBootstrap.Update HOOK INSTALLED SUCCESSFULLY! <<<");
