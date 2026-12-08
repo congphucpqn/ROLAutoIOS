@@ -22489,6 +22489,8 @@ static inline void setAutoAttackTarget(void *self, int targetKey, bool lock) {
     if (g_offset_helperTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_helperTarget) = targetKey;
 }
 
+static bool s_routeSpotScoutResetNeeded = false;
+
 static void ensureHelperRunning(void *self) {
     if (!self || !s_inGameWorldActive) return;
     
@@ -22500,21 +22502,68 @@ static void ensureHelperRunning(void *self) {
     
     syncFarmerHelperMainSkill(self, cfg);
     if (g_offset_helperConfig) {
-        void *helper = *(void **)((uintptr_t)self + g_offset_helperConfig);
-        if ((uintptr_t)helper >= 0x100000000) {
-            if (g_off_hlp_attackOn) *(uint8_t *)((uintptr_t)helper + g_off_hlp_attackOn) = 1;
-            if (g_off_hlp_pickSelected) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickSelected) = 1;
-            if (g_off_hlp_pickJewels) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickJewels) = cfg.lootJewels ? 1 : 0;
-            if (g_off_hlp_pickExcellent) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickExcellent) = cfg.lootExcellent ? 1 : 0;
-            if (g_off_hlp_pickAncient) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickAncient) = cfg.lootAncient ? 1 : 0;
-            if (g_off_hlp_pickMoney) {
-                void *lHlp = getLoginClient(self);
-                int curGoldHlp = (lHlp && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(lHlp) : 0;
-                bool needZenAllCls = (cfg.heroLevel > 0 && cfg.heroLevel < 150 && curGoldHlp < 250000);
-                bool needZenNow = cfg.lootZen || needZenAllCls || (isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(lHlp, cfg));
-                *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickMoney) = needZenNow ? 1 : 0;
-            }
-        }
+        try {
+            @try {
+                void *helper = *(void **)((uintptr_t)self + g_offset_helperConfig);
+                if ((uintptr_t)helper >= 0x100000000) {
+                    if (g_off_hlp_attackOn) *(uint8_t *)((uintptr_t)helper + g_off_hlp_attackOn) = 1;
+                    // Tăng tầm quét quái & nhặt đồ MU Helper lên tối đa (8 ô) để không bị khựng chờ quái xa
+                    if (g_off_hlp_huntingRange) *(int32_t *)((uintptr_t)helper + g_off_hlp_huntingRange) = 8;
+                    if (g_off_hlp_obtainRange) *(int32_t *)((uintptr_t)helper + g_off_hlp_obtainRange) = 8;
+                    if (g_off_hlp_maxObtainRange) *(int32_t *)((uintptr_t)helper + g_off_hlp_maxObtainRange) = 8;
+                    if (g_off_hlp_pickSelected) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickSelected) = 1;
+                    if (g_off_hlp_pickJewels) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickJewels) = cfg.lootJewels ? 1 : 0;
+                    if (g_off_hlp_pickExcellent) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickExcellent) = cfg.lootExcellent ? 1 : 0;
+                    if (g_off_hlp_pickAncient) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickAncient) = cfg.lootAncient ? 1 : 0;
+                    if (g_off_hlp_pickMoney) {
+                        void *lHlp = getLoginClient(self);
+                        int curGoldHlp = (lHlp && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(lHlp) : 0;
+                        bool needZenAllCls = (cfg.heroLevel > 0 && cfg.heroLevel < 150 && curGoldHlp < 250000);
+                        bool needZenNow = cfg.lootZen || needZenAllCls || (isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(lHlp, cfg));
+                        *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickMoney) = needZenNow ? 1 : 0;
+                    }
+                    // Tự động đồng bộ Buff Skill theo Class vào MuHelperConfig nếu các ô Buff đang trống (không ghi đè buff người dùng tự chọn!)
+                    static NSTimeInterval s_lastBuffSyncAt = 0;
+                    NSTimeInterval nowBuff = [NSDate timeIntervalSinceReferenceDate];
+                    if (nowBuff - s_lastBuffSyncAt >= 5.0) {
+                        s_lastBuffSyncAt = nowBuff;
+                        if (g_off_hlp_buffExpireRecast > 0) {
+                            int32_t recast = *(int32_t *)((uintptr_t)helper + g_off_hlp_buffExpireRecast);
+                            if (recast < 0 || recast > 60) {
+                                *(int32_t *)((uintptr_t)helper + g_off_hlp_buffExpireRecast) = 10;
+                            }
+                        }
+                        if (g_off_hlp_buffSkill > 0 && GameBootstrap_SkillIndexOf) {
+                            void *arr = *(void **)((uintptr_t)helper + g_off_hlp_buffSkill);
+                            if (arr && (uintptr_t)arr >= 0x100000000) {
+                                uint32_t len = *(uint32_t *)((uintptr_t)arr + 0x18);
+                                int32_t *slots = (int32_t *)((uintptr_t)arr + 0x20);
+                                bool hasAnyBuff = false;
+                                for (uint32_t bi = 0; bi < len && bi < 6; bi++) {
+                                    if (slots[bi] > 0) { hasAnyBuff = true; break; }
+                                }
+                                if (!hasAnyBuff && len > 0 && len <= 12) {
+                                    // Ưu tiên Buff đa Class: ELF (77,220,28,27,26), DK (48), DW (16,233), DL (64), SUM (218,217)
+                                    static const int kAutoClassBuffs[] = { 77, 220, 28, 27, 26, 48, 16, 233, 64, 218, 217 };
+                                    uint32_t wIdx = 0;
+                                    for (size_t k = 0; k < sizeof(kAutoClassBuffs) / sizeof(kAutoClassBuffs[0]) && wIdx < len && wIdx < 3; k++) {
+                                        int bId = kAutoClassBuffs[k];
+                                        int sIdx = GameBootstrap_SkillIndexOf(self, bId);
+                                        if (sIdx >= 0) {
+                                            slots[wIdx++] = bId;
+                                        }
+                                    }
+                                    if (wIdx > 0 && g_off_hlp_buffOn > 0) {
+                                        *(uint8_t *)((uintptr_t)helper + g_off_hlp_buffOn) = 1;
+                                        ROL_Log(@"[ROLAuto Buff] ✨ Tự động kích hoạt %u Buff Class vào MU Helper (slot0=%d)!", wIdx, slots[0]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } @catch (id ex) {}
+        } catch (...) {}
     }
     if (!isHelperActive(self)) {
         static NSTimeInterval s_lastHelperStartAttempt = 0;
@@ -24278,6 +24327,8 @@ static inline bool isQ150HuntPriorityActive(ROLSettings *cfg) {
 @property (nonatomic, strong) UIButton *btnEditorMaxLv;
 @property (nonatomic, strong) UIButton *btnEditorMapDropdown;
 @property (nonatomic, strong) UIButton *btnEditorOpenMap;
+@property (nonatomic, strong) UIButton *btnEditorPinHere;
+@property (nonatomic, strong) UIButton *btnEditorRestoreAuto;
 @property (nonatomic, strong) UIButton *btnEditorSaveRoute;
 @property (nonatomic, strong) UIButton *btnEditorNewRoute;
 @property (nonatomic, strong) UIScrollView *savedRoutesListScroll;
@@ -24417,6 +24468,8 @@ static inline bool isQ150HuntPriorityActive(ROLSettings *cfg) {
 - (void)editorMaxLvTapped;
 - (void)editorMapDropdownTapped;
 - (void)editorOpenMapTapped;
+- (void)editorPinHereTapped;
+- (void)editorRestoreAutoTapped;
 - (void)editorSaveRouteTapped;
 - (void)editorNewRouteTapped;
 - (void)refreshRouteEditorUI;
@@ -25181,22 +25234,47 @@ static inline bool isQ150HuntPriorityActive(ROLSettings *cfg) {
         [_btnEditorNewRoute addTarget:self action:@selector(editorNewRouteTapped) forControlEvents:UIControlEventTouchUpInside];
         [editorCard addSubview:_btnEditorNewRoute];
 
-        CGFloat saveBtnW = 104.0;
-        CGFloat openMapW = ecW - 12.0 - saveBtnW - 6.0;
+        CGFloat pinHereW = 66.0;
+        CGFloat restoreW = 64.0;
+        CGFloat saveBtnW = 70.0;
+        CGFloat openMapW = ecW - 12.0 - pinHereW - restoreW - saveBtnW - 12.0;
         _btnEditorOpenMap = [UIButton buttonWithType:UIButtonTypeSystem];
         _btnEditorOpenMap.frame = CGRectMake(6, 45, openMapW, 25);
         _btnEditorOpenMap.backgroundColor = [UIColor colorWithRed:0.10 green:0.55 blue:0.35 alpha:1.0];
         _btnEditorOpenMap.layer.cornerRadius = 5.0;
         [_btnEditorOpenMap setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        _btnEditorOpenMap.titleLabel.font = [UIFont boldSystemFontOfSize:9.0];
+        _btnEditorOpenMap.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
         [_btnEditorOpenMap addTarget:self action:@selector(editorOpenMapTapped) forControlEvents:UIControlEventTouchUpInside];
         [editorCard addSubview:_btnEditorOpenMap];
 
+        CGFloat xPin = 6 + openMapW + 4;
+        _btnEditorPinHere = [UIButton buttonWithType:UIButtonTypeSystem];
+        _btnEditorPinHere.frame = CGRectMake(xPin, 45, pinHereW, 25);
+        _btnEditorPinHere.backgroundColor = [UIColor colorWithRed:0.08 green:0.52 blue:0.58 alpha:1.0];
+        _btnEditorPinHere.layer.cornerRadius = 5.0;
+        [_btnEditorPinHere setTitle:@"📍 +Vị trí" forState:UIControlStateNormal];
+        [_btnEditorPinHere setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _btnEditorPinHere.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
+        [_btnEditorPinHere addTarget:self action:@selector(editorPinHereTapped) forControlEvents:UIControlEventTouchUpInside];
+        [editorCard addSubview:_btnEditorPinHere];
+
+        CGFloat xRest = xPin + pinHereW + 4;
+        _btnEditorRestoreAuto = [UIButton buttonWithType:UIButtonTypeSystem];
+        _btnEditorRestoreAuto.frame = CGRectMake(xRest, 45, restoreW, 25);
+        _btnEditorRestoreAuto.backgroundColor = [UIColor colorWithRed:0.42 green:0.30 blue:0.78 alpha:1.0];
+        _btnEditorRestoreAuto.layer.cornerRadius = 5.0;
+        [_btnEditorRestoreAuto setTitle:@"🔄 Mẫu V3" forState:UIControlStateNormal];
+        [_btnEditorRestoreAuto setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _btnEditorRestoreAuto.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
+        [_btnEditorRestoreAuto addTarget:self action:@selector(editorRestoreAutoTapped) forControlEvents:UIControlEventTouchUpInside];
+        [editorCard addSubview:_btnEditorRestoreAuto];
+
+        CGFloat xSave = xRest + restoreW + 4;
         _btnEditorSaveRoute = [UIButton buttonWithType:UIButtonTypeSystem];
-        _btnEditorSaveRoute.frame = CGRectMake(6 + openMapW + 6, 45, saveBtnW, 25);
+        _btnEditorSaveRoute.frame = CGRectMake(xSave, 45, saveBtnW, 25);
         _btnEditorSaveRoute.backgroundColor = [UIColor colorWithRed:0.12 green:0.42 blue:0.86 alpha:1.0];
         _btnEditorSaveRoute.layer.cornerRadius = 5.0;
-        [_btnEditorSaveRoute setTitle:@"💾 LƯU LỘ TRÌNH" forState:UIControlStateNormal];
+        [_btnEditorSaveRoute setTitle:@"💾 LƯU" forState:UIControlStateNormal];
         [_btnEditorSaveRoute setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _btnEditorSaveRoute.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
         [_btnEditorSaveRoute addTarget:self action:@selector(editorSaveRouteTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -26774,8 +26852,8 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     [_btnEditorMaxLv setTitle:[NSString stringWithFormat:@"Đến: %d", _editorMaxLevel] forState:UIControlStateNormal];
     [_btnEditorMapDropdown setTitle:[NSString stringWithFormat:@"🗺️ %@ ▾", mapName] forState:UIControlStateNormal];
     NSUInteger pinCnt = _editorPins ? _editorPins.count : 0;
-    [_btnEditorOpenMap setTitle:[NSString stringWithFormat:@"🗺️ MỞ MAP & GHIM ĐIỂM (%lu điểm)", (unsigned long)pinCnt] forState:UIControlStateNormal];
-    [_btnEditorSaveRoute setTitle:(_editingRouteId.length > 0 ? @"💾 CẬP NHẬT" : @"💾 LƯU MỚI") forState:UIControlStateNormal];
+    [_btnEditorOpenMap setTitle:[NSString stringWithFormat:@"🗺️ Mở Map (%luđ)", (unsigned long)pinCnt] forState:UIControlStateNormal];
+    [_btnEditorSaveRoute setTitle:(_editingRouteId.length > 0 ? @"💾 CẬP NHẬT" : @"💾 LƯU") forState:UIControlStateNormal];
 }
 
 - (void)editorClassDropdownTapped {
@@ -26917,6 +26995,73 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
             [weakSelf editorSaveRouteTapped];
         }
     }];
+}
+
+- (void)editorPinHereTapped {
+    if (!g_bootstrapInstance) {
+        self.statusLabel.text = @"⚠️ Chưa vào game để lấy tọa độ hiện tại!";
+        return;
+    }
+    int curMap = getCurrentMapIndex(g_bootstrapInstance);
+    if (curMap == 30) curMap = 51;
+    TileCoord c = getHeroCurrentCoord(g_bootstrapInstance);
+    if (curMap < 0 || c.x <= 0 || c.y <= 0) {
+        self.statusLabel.text = @"⚠️ Không đọc được tọa độ nhân vật hiện tại!";
+        return;
+    }
+    if (!_editorPins) _editorPins = [NSMutableArray array];
+    if (_editorPins.count == 0) {
+        _editorMapId = curMap;
+    } else if (_editorMapId != curMap) {
+        self.statusLabel.text = [NSString stringWithFormat:@"⚠️ Bạn đang ở %@ ≠ Map đang sửa (%@)!",
+                                 rolRouteMapBaseName(curMap), rolRouteMapBaseName(_editorMapId)];
+        return;
+    }
+    [_editorPins addObject:@{ @"x": @(c.x), @"y": @(c.y) }];
+    [self refreshRouteEditorUI];
+    self.statusLabel.text = [NSString stringWithFormat:@"📍 Đã thêm vị trí hiện tại #%lu: (%d, %d) — Bấm 💾 LƯU để ghi lại!",
+                             (unsigned long)_editorPins.count, c.x, c.y];
+}
+
+- (void)editorRestoreAutoTapped {
+    if (_editorClassCode.length == 0) {
+        self.statusLabel.text = @"⚠️ Vui lòng chọn Class trước khi khôi phục bộ lộ trình [Auto] V3!";
+        [self editorClassDropdownTapped];
+        return;
+    }
+    UIViewController *topVC = [UIApplication sharedApplication].keyWindow.rootViewController;
+    while (topVC.presentedViewController) topVC = topVC.presentedViewController;
+    if (!topVC) return;
+
+    NSString *cls = [_editorClassCode copy];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"🔄 KHÔI PHỤC LỘ TRÌNH CHUẨN V3 [%@]", cls]
+                                                                   message:@"Chọn cách cập nhật bộ lộ trình chuẩn địa hình 100% LOS (Lv 1–400):"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"✨ Cập nhật [Auto] & bù mốc trống (giữ nguyên Thủ công)"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) {
+        int cnt = rolRestoreBuiltinRoutesForClass([ROLSettings shared], cls, NO);
+        [self rebuildSavedRoutesListUI];
+        [self updateLiveInfo];
+        self.statusLabel.text = [NSString stringWithFormat:@"✅ Đã cập nhật %d lộ trình [Auto] V3 cho [%@] (giữ nguyên Thủ công)!", cnt, cls];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"⚠️ Khôi phục toàn bộ về chuẩn [Auto] V3 (xóa Thủ công của Class này)"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *a) {
+        int cnt = rolRestoreBuiltinRoutesForClass([ROLSettings shared], cls, YES);
+        _editingRouteId = nil;
+        [_editorPins removeAllObjects];
+        [self refreshRouteEditorUI];
+        [self rebuildSavedRoutesListUI];
+        [self updateLiveInfo];
+        self.statusLabel.text = [NSString stringWithFormat:@"🔄 Đã khôi phục trọn bộ %d lộ trình chuẩn V3 cho [%@]!", cnt, cls];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = _btnEditorRestoreAuto;
+        sheet.popoverPresentationController.sourceRect = _btnEditorRestoreAuto.bounds;
+    }
+    [topVC presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)editorSaveRouteTapped {
@@ -33802,7 +33947,11 @@ run_main_fsm:
             bool targetSpotInTown = isInsideTownSafezone(targetMapIdxForDeath, effectiveSpotForDeath);
             if (!targetSpotInTown && inTownSafe && distToSpotForDeath > 30 && (now - s_farmingStartTime >= 3.0)) {
                 static int s_heroDeathCount = 0;
+                static NSTimeInterval s_prevRouteDeathTime = 0;
                 s_heroDeathCount++;
+                s_routeSpotScoutResetNeeded = true;
+                bool rapidDoubleDeath = (s_prevRouteDeathTime > 0 && (now - s_prevRouteDeathTime <= 180.0));
+                s_prevRouteDeathTime = now;
                 int curHpPotions = getRemainingHpCount(self);
                 ROL_Log(@"[ROLAuto Death] 💀💀💀 NHÂN VẬT ĐÃ TỬ VONG TẠI BÃI TRAIN [%@]! Server tự động hồi sinh về Làng tại (%d, %d). (Tổng số lần chết: %d)",
                         cfg.targetMapName, cfg.currentCoord.x, cfg.currentCoord.y, s_heroDeathCount);
@@ -33815,6 +33964,12 @@ run_main_fsm:
                 s_lastBatterySaverPeriodicCheck = 0;
                 ensureHelperStopped(self);
                 g_corridorStepIdx = -1;
+
+                // Van an toàn: chết >= 2 lần trong 3 phút -> tạm hạ xuống lộ trình thấp hơn 1 bậc trong 10 phút!
+                if (rapidDoubleDeath && cfg.autoSelectRouteByLevel && rolTriggerRouteStepDown(cfg, now)) {
+                    s_prevRouteDeathTime = 0;
+                    recordRolFarmEvent(@"🛡️ Chết 2 lần/3 phút -> Hạ xuống bãi an toàn 10 phút");
+                }
                 
                 // Kiểm tra tiếp tế tại Làng (hết tên <= 0):
                 if (checkNeedsSuppliesInTown(self, cfg)) {
@@ -33836,6 +33991,25 @@ run_main_fsm:
             // 3. THỰC THI CHIẾN ĐẤU THEO 3 CHẾ ĐỘ (LUÔN DUY TRÌ MU HELPER BẬT SUỐT QUÁ TRÌNH TRAIN)
             // ==============================================================================
             ensureHelperRunning(self);
+
+            // TĂNG TỐC CHUYỂN MỤC TIÊU KHI QUÁI ĐÃ CHẾT (ZERO-STALL HANDOVER CHO MU HELPER GỐC):
+            // Khi _helperTarget đang trỏ vào xác quái vừa chết -> xóa ngay & bàn giao con quái sống gần nhất để MU Helper đánh liền tay không bị khựng 0.5-1.5s!
+            if (!inTownSafeForFarm && isHelperActive(self) && g_offset_helperTarget > 0 && g_offset_npcs > 0 && NpcManager_IsDead) {
+                try {
+                    @try {
+                        int32_t curHlpKey = *(int32_t *)((uintptr_t)self + g_offset_helperTarget);
+                        if (curHlpKey >= 0) {
+                            void *npcMgrFast = *(void **)((uintptr_t)self + g_offset_npcs);
+                            if (npcMgrFast && (uintptr_t)npcMgrFast >= 0x100000000 && NpcManager_IsDead(npcMgrFast, curHlpKey)) {
+                                int nextAliveKey = rolFindAlternateMonsterKey(self, curHlpKey, cfg.currentCoord);
+                                *(int32_t *)((uintptr_t)self + g_offset_helperTarget) = nextAliveKey;
+                                if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_pendingTarget) = nextAliveKey;
+                                if (g_offset_aimTarget > 0 && nextAliveKey >= 0) *(int32_t *)((uintptr_t)self + g_offset_aimTarget) = nextAliveKey;
+                            }
+                        }
+                    } @catch (id ex) {}
+                } catch (...) {}
+            }
             if (cfg.combatMode == 0) {
                 // ==============================================================================
                 // CHẾ ĐỘ 0: CẮM BÃI TẠI CHỖ (CHỈ BẬT HELPER TẠI ĐÓ, VÙNG NHẶT 6 Ô, KHÔNG CHẠY LOĂNG QUĂNG)
@@ -34212,9 +34386,213 @@ run_main_fsm:
 
                 bool isLowLvlLorDkSweep = (curMapSweep == 0 && !isHeroUsingBow(self) && cfg.heroLevel > 0 && cfg.heroLevel < 25);
                 bool cruisingForward = (isFastMazeSweep && now < s_mazeForwardCruiseUntil);
-                if (!cruisingForward && runNativeHelperAtPatrolSpot(self, player)) {
+
+                // ==============================================================================
+                // TRINH SÁT & KHÓA BÃI VIP (10-15 PHÚT) CHO CÁC MAP TRUNG/CAO (Lv >= 35: DEVIAS 3/4, ATLANS 1-3, TARKAN, AIDA, ICARUS)
+                // - Trong 10-15 phút đầu: đi tuần tra các trạm của lộ trình, chấm điểm mật độ quái sống + 0 người tranh bãi (anti-KS).
+                // - Tự bỏ nhanh trạm đông người (>= 8s), trạm trống quái (>= 14s), hoặc trạm thưa <2 quái (>= 32s).
+                // - Hết 10-15 phút: KHÓA CỨNG tại trạm đông quái nhất & vắng người nhất để MU Helper cày EXP tối đa (tự mở khóa nếu bị KS >= 15s hoặc hết quái >= 25s)!
+                // ==============================================================================
+                static NSString *s_scoutRouteSig = nil;
+                static NSTimeInterval s_scoutStartedAt = 0;
+                static double s_scoutDurationSec = 720.0;
+                static float s_scoutWpScoreSum[64] = {};
+                static int s_scoutWpSamples[64] = {};
+                static bool s_scoutLocked = false;
+                static int s_scoutLockedIdx = -1;
+                static TileCoord s_scoutLockedCoord = { 0, 0 };
+                static NSTimeInterval s_scoutLastSampleAt = 0;
+                static int s_scoutTrackWpIdx = -1;
+                static NSTimeInterval s_scoutWpArrivedAt = 0;
+                static NSTimeInterval s_scoutWpLastMobAt = 0;
+                static NSTimeInterval s_scoutWpLastMultiMobAt = 0;
+                static NSTimeInterval s_scoutWpCompSince = 0;
+                static NSTimeInterval s_stationLastMobSeenAt = 0;
+
+                bool eligibleForSpotScout = (!isFastMazeSweep && numWps >= 3 && cfg.heroLevel >= 35 &&
+                                             (curMapSweep == 7 || curMapSweep == 8 || curMapSweep == 10 || curMapSweep == 33 ||
+                                              (curMapSweep == 2 && (bMaxY >= 120 || [cfg.targetMapName containsString:@"3"] || [cfg.targetMapName containsString:@"4"]))));
+                NSString *curRouteSig = [NSString stringWithFormat:@"%d|%@|%d", curMapSweep, cfg.activeSavedRouteId ?: @"", numWps];
+                if (s_routeSpotScoutResetNeeded || !s_scoutRouteSig || ![s_scoutRouteSig isEqualToString:curRouteSig] || !eligibleForSpotScout) {
+                    s_routeSpotScoutResetNeeded = false;
+                    s_scoutRouteSig = curRouteSig;
+                    s_scoutStartedAt = now;
+                    s_scoutDurationSec = 600.0 + (double)arc4random_uniform(301); // 10 - 15 phút
+                    memset(s_scoutWpScoreSum, 0, sizeof(s_scoutWpScoreSum));
+                    memset(s_scoutWpSamples, 0, sizeof(s_scoutWpSamples));
+                    s_scoutLocked = false;
+                    s_scoutLockedIdx = -1;
+                    s_scoutLockedCoord = (TileCoord){ 0, 0 };
+                    s_scoutTrackWpIdx = -1;
+                    s_scoutWpArrivedAt = 0;
+                    s_scoutWpLastMobAt = now;
+                    s_scoutWpLastMultiMobAt = now;
+                    s_scoutWpCompSince = 0;
+                }
+
+                // Cập nhật thời điểm thấy quái gần nhất cho Smart Patrol Dwell & Spot Scout
+                int liveMobsNear8 = scanMonstersNearHero(self, cfg.currentCoord, 8.5f, NULL, NULL);
+                if (liveMobsNear8 > 0) {
+                    s_stationLastMobSeenAt = now;
+                    s_scoutWpLastMobAt = now;
+                }
+                if (liveMobsNear8 >= 2) {
+                    s_scoutWpLastMultiMobAt = now;
+                }
+
+                // Nếu ĐÃ KHÓA BÃI VIP -> giữ chân tại bãi đông quái nhất cùng MU Helper gốc!
+                if (eligibleForSpotScout && s_scoutLocked && s_scoutLockedCoord.x > 0 && s_scoutLockedCoord.y > 0) {
+                    if (now - s_scoutLastSampleAt >= 1.5) {
+                        s_scoutLastSampleAt = now;
+                        bool chkFriendLock = (cfg.isFarmer && !cfg.partyFollowLeaderEnabled && !cfg.elfPocketBuffEnabled);
+                        int lockComp = countCompetingPlayersInArea(self, 10, chkFriendLock, NULL, NULL);
+                        if (lockComp > 0) {
+                            if (s_scoutWpCompSince <= 0) s_scoutWpCompSince = now;
+                        } else {
+                            s_scoutWpCompSince = 0;
+                        }
+                        bool lockCompTooLong = (s_scoutWpCompSince > 0 && (now - s_scoutWpCompSince >= 15.0));
+                        bool lockEmptyTooLong = (now - s_scoutWpLastMobAt >= 25.0);
+                        if (lockCompTooLong || lockEmptyTooLong) {
+                            if (s_scoutLockedIdx >= 0 && s_scoutLockedIdx < 64) {
+                                s_scoutWpScoreSum[s_scoutLockedIdx] = -50.0f;
+                                s_scoutWpSamples[s_scoutLockedIdx] = 1;
+                            }
+                            ROL_Log(@"[ROLAuto SpotLock] 🔓 Mở khóa bãi #%d (%d,%d) do %s -> Tiếp tục trinh sát bãi mới!",
+                                    s_scoutLockedIdx + 1, s_scoutLockedCoord.x, s_scoutLockedCoord.y,
+                                    lockCompTooLong ? "có người tranh bãi >= 15s" : "trống quái >= 25s");
+                            s_scoutLocked = false;
+                            s_scoutLockedIdx = -1;
+                            s_scoutStartedAt = now - s_scoutDurationSec + 300.0; // Trinh sát lại 5 phút
+                            s_scoutWpCompSince = 0;
+                            advancePatrolStationIndex(cfg, numWps);
+                            TileCoord nextAfterUnlock;
+                            [wpsSnap[s_patrolStationIdx % numWps] getValue:&nextAfterUnlock];
+                            s_humanActiveTarget = pickSafeJitterTile(nextAfterUnlock, 2);
+                        }
+                    }
+                    if (s_scoutLocked) {
+                        bool lockHelperBusy = runNativeHelperAtPatrolSpot(self, player);
+                        float dLock = hypotf((float)(cfg.currentCoord.x - s_scoutLockedCoord.x), (float)(cfg.currentCoord.y - s_scoutLockedCoord.y));
+                        if (!lockHelperBusy && dLock > 6.5f) {
+                            stepTowardsTarget(self, cfg.currentCoord, s_scoutLockedCoord);
+                            g_statusText = [NSString stringWithFormat:@"🎯 Về tâm bãi VIP #%d (%d,%d)...", s_scoutLockedIdx + 1, s_scoutLockedCoord.x, s_scoutLockedCoord.y];
+                        } else {
+                            g_statusText = [NSString stringWithFormat:@"🎯 Khóa bãi VIP #%d (%d,%d) | Quái: %d", s_scoutLockedIdx + 1, s_scoutLockedCoord.x, s_scoutLockedCoord.y, liveMobsNear8];
+                        }
+                        s_humanProgressTime = now;
+                        break;
+                    }
+                }
+
+                // Khi đang ở giai đoạn trinh sát (chưa khóa): chấm điểm từng trạm & chuyển nhanh nếu đông người / hết quái!
+                bool scoutJustSkipped = false;
+                if (eligibleForSpotScout && !s_scoutLocked) {
+                    int wIdx = s_patrolStationIdx % numWps;
+                    float distCurWp = hypotf((float)(cfg.currentCoord.x - s_humanActiveTarget.x), (float)(cfg.currentCoord.y - s_humanActiveTarget.y));
+                    if (s_scoutTrackWpIdx != wIdx) {
+                        s_scoutTrackWpIdx = wIdx;
+                        s_scoutWpArrivedAt = 0;
+                        s_scoutWpLastMobAt = now;
+                        s_scoutWpLastMultiMobAt = now;
+                        s_scoutWpCompSince = 0;
+                    }
+                    if (distCurWp <= 5.5f) {
+                        if (s_scoutWpArrivedAt <= 0) {
+                            s_scoutWpArrivedAt = now;
+                            s_scoutWpLastMobAt = now;
+                            s_scoutWpLastMultiMobAt = now;
+                        }
+                        if (now - s_scoutLastSampleAt >= 1.0) {
+                            s_scoutLastSampleAt = now;
+                            bool chkFriendScout = (cfg.isFarmer && !cfg.partyFollowLeaderEnabled && !cfg.elfPocketBuffEnabled);
+                            int scComp = countCompetingPlayersInArea(self, 10, chkFriendScout, NULL, NULL);
+                            if (scComp > 0) {
+                                if (s_scoutWpCompSince <= 0) s_scoutWpCompSince = now;
+                            } else {
+                                s_scoutWpCompSince = 0;
+                            }
+                            if (wIdx >= 0 && wIdx < 64) {
+                                float sampleScore = (scComp == 0) ? ((float)liveMobsNear8 * 10.0f) : ((float)liveMobsNear8 - (float)scComp * 25.0f);
+                                s_scoutWpScoreSum[wIdx] += sampleScore;
+                                s_scoutWpSamples[wIdx] += 1;
+                            }
+                            bool skipCrowded = (s_scoutWpCompSince > 0 && (now - s_scoutWpCompSince >= 8.0));
+                            bool skipEmpty = (now - s_scoutWpArrivedAt >= 14.0 && now - s_scoutWpLastMobAt >= 14.0);
+                            bool skipSparse = (now - s_scoutWpArrivedAt >= 32.0 && now - s_scoutWpLastMultiMobAt >= 32.0);
+                            if (skipCrowded || skipEmpty || skipSparse) {
+                                advancePatrolStationIndex(cfg, numWps);
+                                TileCoord nxtSkip;
+                                [wpsSnap[s_patrolStationIdx % numWps] getValue:&nxtSkip];
+                                s_humanActiveTarget = pickSafeJitterTile(nxtSkip, 2);
+                                s_scoutTrackWpIdx = -1;
+                                s_scoutWpCompSince = 0;
+                                scoutJustSkipped = true;
+                                ROL_Log(@"[ROLAuto SpotScout] ⏭️ Bỏ trạm #%d (%s) -> Sang trạm #%d (%d,%d)",
+                                        wIdx + 1, skipCrowded ? "đông người >=8s" : (skipEmpty ? "trống quái >=14s" : "thưa quái >=32s"),
+                                        (s_patrolStationIdx % numWps) + 1, s_humanActiveTarget.x, s_humanActiveTarget.y);
+                            }
+                        }
+                    }
+                    // Hết 10-15 phút trinh sát -> chọn trạm có điểm trung bình cao nhất & 0 tranh bãi để KHÓA BÃI VIP!
+                    if (now - s_scoutStartedAt >= s_scoutDurationSec) {
+                        int bestIdx = -1;
+                        float bestAvg = 18.0f; // Tối thiểu trung bình ~1.8 quái & 0 người tranh bãi
+                        for (int wi = 0; wi < numWps && wi < 64; wi++) {
+                            if (s_scoutWpSamples[wi] >= 2) {
+                                float avg = s_scoutWpScoreSum[wi] / (float)s_scoutWpSamples[wi];
+                                if (avg > bestAvg) {
+                                    bestAvg = avg;
+                                    bestIdx = wi;
+                                }
+                            }
+                        }
+                        if (bestIdx >= 0) {
+                            TileCoord bestPt;
+                            [wpsSnap[bestIdx] getValue:&bestPt];
+                            s_scoutLocked = true;
+                            s_scoutLockedIdx = bestIdx;
+                            s_scoutLockedCoord = SafeAStar::snapToWalkable(self, bestPt);
+                            s_scoutWpCompSince = 0;
+                            s_scoutWpLastMobAt = now;
+                            ROL_Log(@"[ROLAuto SpotLock] 🎯 KHÓA BÃI VIP #%d (%d,%d) sau %.1f phút trinh sát (điểm=%.1f, mẫu=%d)!",
+                                    bestIdx + 1, s_scoutLockedCoord.x, s_scoutLockedCoord.y,
+                                    (now - s_scoutStartedAt) / 60.0, bestAvg, s_scoutWpSamples[bestIdx]);
+                            recordRolFarmEvent([NSString stringWithFormat:@"🎯 Khóa bãi VIP #%d (%d,%d)", bestIdx + 1, s_scoutLockedCoord.x, s_scoutLockedCoord.y]);
+                        } else {
+                            // Chưa tìm thấy bãi nào đủ dày -> gia hạn trinh sát thêm 3 phút
+                            s_scoutStartedAt = now - s_scoutDurationSec + 180.0;
+                        }
+                    }
+                }
+
+                static NSTimeInterval s_stationIdleWithMobSince = 0;
+                if (!cruisingForward && !scoutJustSkipped && runNativeHelperAtPatrolSpot(self, player)) {
                     s_humanProgressTime = now;
-                    g_statusText = [NSString stringWithFormat:@"MU Helper tại trạm [%d/%d]", s_patrolStationIdx + 1, numWps];
+                    s_stationIdleWithMobSince = 0;
+                    if (eligibleForSpotScout && !s_scoutLocked) {
+                        int remMin = MAX(1, (int)ceil((s_scoutDurationSec - (now - s_scoutStartedAt)) / 60.0));
+                        g_statusText = [NSString stringWithFormat:@"🔭 Trinh sát [%d/%d] (khóa sau ~%dp) | Quái: %d", s_patrolStationIdx + 1, numWps, remMin, liveMobsNear8];
+                    } else {
+                        g_statusText = [NSString stringWithFormat:@"MU Helper tại trạm [%d/%d] | Quái: %d", s_patrolStationIdx + 1, numWps, liveMobsNear8];
+                    }
+                    break;
+                }
+
+                // SMART PATROL DWELL: Nán lại tối đa 3.2s khi thấy quái sống gần đó (chống kẹt nếu quái bị chắn tường) hoặc 2.4s ngay sau khi vừa diệt quái xong tại trạm!
+                if (!cruisingForward && !scoutJustSkipped && !isFastMazeSweep && liveMobsNear8 > 0) {
+                    if (s_stationIdleWithMobSince <= 0) s_stationIdleWithMobSince = now;
+                    if (now - s_stationIdleWithMobSince < 3.2) {
+                        s_humanProgressTime = now;
+                        break;
+                    }
+                } else {
+                    s_stationIdleWithMobSince = 0;
+                }
+                float distToTargetDwell = hypotf((float)(cfg.currentCoord.x - s_humanActiveTarget.x), (float)(cfg.currentCoord.y - s_humanActiveTarget.y));
+                if (!cruisingForward && !scoutJustSkipped && !isFastMazeSweep && distToTargetDwell <= 3.5f && (now - s_stationLastMobSeenAt < 2.4)) {
+                    s_humanProgressTime = now;
+                    g_statusText = [NSString stringWithFormat:@"⚔️ Chờ quái trạm [%d/%d]...", s_patrolStationIdx + 1, numWps];
                     break;
                 }
 

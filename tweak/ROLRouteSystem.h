@@ -457,9 +457,99 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
     return YES;
 }
 
-// Tạo lộ trình mặc định tích hợp sẵn theo từng Class + Level (Lv 1 -> 150+):
-// - Lv 1–12: Ưu tiên TUYỆT ĐỐI bãi quái nhỏ, đông quái ngay sát cổng thành (Nhện/Rồng con Lorencia, Goblin/Bọ cạp Noria, Thỏ Elbeland) để lên cấp & cày Zen cực nhanh!
-// - Lv 13–24: Bãi quái trung ngoài thành; Lv 25+ lên dần Devias 1 -> 2 -> 3/4 -> Atlans 1 (Lv 120–159 đông quái an toàn) -> Atlans 2/3 -> Tarkan -> Aida -> Icarus.
+// ==============================================================================
+// BỘ TỌA ĐỘ CHUẨN ĐỊA HÌNH 100% LOS (THAM KHẢO & CHỌN LỌC TỪ BẢN V1.2.8 VERIFIED)
+// - Lorencia T1 (Lv 1-7): 16 trạm Đông Lorencia quái dày, cách SafeZone >= 20 ô
+// - Lorencia T2 (Lv 8-13): 22 trạm Đông–Nam Bull/Hound, không chạm cổng thành
+// - Lorencia Outer (Lv 14-19): 42 trạm Vành đai ngoài Skeleton/Lich/Giant
+// - Noria T1 (Lv 1-7): 26 trạm tân thủ rộng (min_wd=4, 100% LOS)
+// - Noria T2 (Lv 8-13): 32 trạm phủ 6 phân khu (min_wd=3, 100% LOS)
+// - Noria Outer (Lv 14-19): 41 trạm rừng sâu Agon/Stone Golem xa SafeZone
+// ==============================================================================
+static const TileCoord kRolV3LorT1[16] = {
+    {184, 126}, {196, 126}, {206, 118}, {208, 104}, {204, 90},  {194, 80},  {182, 74},  {172, 82},
+    {176, 96},  {184, 108}, {192, 118}, {198, 134}, {208, 142}, {208, 130}, {196, 134}, {186, 132}
+};
+static const TileCoord kRolV3LorT2[22] = {
+    {188, 126}, {204, 120}, {212, 104}, {206, 86},  {192, 72},  {174, 62},  {154, 56},  {134, 50},
+    {114, 52},  {96, 58},   {84, 72},   {96, 68},   {116, 62},  {136, 60},  {156, 66},  {174, 74},
+    {188, 86},  {196, 102}, {200, 118}, {204, 136}, {196, 148}, {188, 138}
+};
+static const TileCoord kRolV3LorOuter[42] = {
+    {192, 140}, {206, 152}, {210, 168}, {196, 174}, {178, 176}, {162, 182}, {152, 196}, {136, 203},
+    {118, 203}, {98, 198},  {80, 190},  {64, 182},  {48, 172},  {40, 154},  {40, 134},  {38, 114},
+    {42, 92},   {52, 72},   {68, 56},   {88, 48},   {110, 44},  {132, 46},  {154, 50},  {174, 60},
+    {192, 72},  {206, 88},  {214, 106}, {212, 124}, {198, 124}, {192, 106}, {182, 88},  {166, 74},
+    {148, 66},  {128, 62},  {108, 66},  {90, 78},   {82, 98},   {82, 120},  {84, 144},  {96, 164},
+    {118, 176}, {148, 178}
+};
+static const TileCoord kRolV3NorT1[26] = {
+    {160, 148}, {172, 152}, {184, 154}, {196, 154}, {208, 158}, {222, 160}, {234, 166}, {236, 178},
+    {232, 190}, {220, 190}, {206, 184}, {192, 182}, {178, 180},
+    {166, 174}, {156, 172}, {144, 166}, {132, 160}, {118, 160}, {104, 158}, {88, 144},
+    {100, 136}, {114, 136}, {128, 142}, {144, 148}, {152, 156}, {156, 150}
+};
+static const TileCoord kRolV3NorT2[32] = {
+    {160, 148}, {174, 152}, {188, 154}, {204, 158}, {220, 160}, {234, 166}, {236, 180}, {234, 196},
+    {226, 210}, {214, 216}, {202, 212}, {200, 198}, {188, 186}, {176, 192}, {168, 206}, {154, 214},
+    {138, 208}, {124, 204}, {108, 204}, {92, 202},  {88, 188},  {84, 174},  {84, 160},  {88, 144},
+    {100, 136}, {114, 136}, {128, 142}, {144, 148}, {156, 158}, {166, 170}, {172, 164}, {168, 154}
+};
+static const TileCoord kRolV3NorOuter[41] = {
+    {218, 158}, {238, 162}, {238, 184}, {240, 190}, {240, 212}, {238, 222}, {220, 226}, {218, 226},
+    {197, 226}, {190, 222}, {187, 223}, {166, 220}, {162, 222}, {141, 224}, {132, 225}, {111, 225},
+    {105, 219}, {98, 222},  {76, 222},  {64, 219},  {42, 219},  {32, 220},  {24, 216},  {20, 209},
+    {22, 196},  {28, 190},  {28, 168},  {28, 154},  {46, 142},  {50, 138},  {72, 138},  {88, 138},
+    {94, 146},  {114, 155}, {124, 156}, {138, 162}, {155, 175}, {160, 180}, {182, 180}, {192, 174},
+    {211, 165}
+};
+static const TileCoord kRolV3ElbT1[10] = {
+    {52, 192}, {60, 186}, {68, 180}, {72, 170}, {62, 168},
+    {52, 174}, {46, 184}, {58, 196}, {64, 190}, {56, 182}
+};
+static const TileCoord kRolV3ElbT2[12] = {
+    {52, 165}, {62, 155}, {65, 140}, {76, 148}, {72, 168}, {58, 178},
+    {44, 156}, {50, 138}, {70, 126}, {86, 136}, {94, 118}, {108, 92}
+};
+// Devias 4 mở rộng 16 điểm (kết hợp đồi tuyết + thung lũng ELF6/ELF7 để Spot Scout & Lock chọn bãi đông vắng nhất)
+static const TileCoord kRolV3Devias4[16] = {
+    {65, 186}, {60, 190}, {66, 210}, {66, 224}, {58, 236}, {44, 238},
+    {30, 230}, {24, 214}, {36, 195}, {34, 190}, {46, 186}, {60, 192},
+    {105, 187}, {115, 163}, {102, 174}, {92, 171}
+};
+
+// Trạng thái hạ bậc an toàn khi tử vong liên tiếp >= 2 lần trong 3 phút (tạm lùi xuống bãi dưới 10 phút)
+static NSTimeInterval s_routeStepDownUntil = 0;
+static int s_routeStepDownMaxLv = 0;
+
+static NSMutableArray<NSDictionary *> *rolBuildWaypointsForV3Spec(int specCode) {
+    NSMutableArray *wps = [NSMutableArray array];
+    auto addArr = ^(const TileCoord *arr, int cnt) {
+        for (int i = 0; i < cnt; i++) {
+            [wps addObject:@{ @"x": @(arr[i].x), @"y": @(arr[i].y) }];
+        }
+    };
+    if (specCode == -20) addArr(kRolV3LorT1, 16);
+    else if (specCode == -21) addArr(kRolV3LorT2, 22);
+    else if (specCode == -22) addArr(kRolV3LorOuter, 42);
+    else if (specCode == -23) addArr(kRolV3NorT1, 26);
+    else if (specCode == -24) addArr(kRolV3NorT2, 32);
+    else if (specCode == -25) addArr(kRolV3NorOuter, 41);
+    else if (specCode == -26) addArr(kRolV3ElbT1, 10);
+    else if (specCode == -27) addArr(kRolV3ElbT2, 12);
+    else if (specCode == -28) addArr(kRolV3Devias4, 16);
+    else if (specCode >= 0 && specCode < g_levelPatrolPresetCount) {
+        const ROLLevelPatrolPreset &pr = g_levelPatrolPresets[specCode];
+        for (int i = 0; i < pr.pointCount; i++) {
+            [wps addObject:@{ @"x": @(pr.points[i].x), @"y": @(pr.points[i].y) }];
+        }
+    }
+    return wps;
+}
+
+// Tạo lộ trình mặc định tích hợp sẵn V3 theo từng Class + Level (Lv 1 -> 400):
+// Dùng các vòng địa hình verified 100% LOS từ bản cũ v1.2.8:
+// Lv 1-7 -> Lv 8-13 -> Lv 14-19 -> Lv 20-27 Devias 1 -> Lv 28-39 Devias 2 -> Lv 40-84 Devias 3/4 -> Lv 85-149 Atlans 1 -> Lv 150+ Atlans 2/3 -> Tarkan -> Aida -> Icarus.
 static NSDictionary *rolBuildDefaultClassRouteForLevel(ROLSettings *cfg, int level) {
     if (!cfg || level <= 0) return nil;
     NSString *heroCls = rolDetectHeroClassCode(cfg);
@@ -474,92 +564,52 @@ static NSDictionary *rolBuildDefaultClassRouteForLevel(ROLSettings *cfg, int lev
     BOOL isSum = [heroCls isEqualToString:@"SUM"];
     BOOL isRanged = (isElf || [heroCls isEqualToString:@"DW"] || isSum);
 
-    static const TileCoord kLorSmallDense[] = {
-        {148, 108}, {155, 106}, {162, 112}, {164, 122}, {162, 134},
-        {157, 142}, {146, 103}, {136, 103}, {126, 106}, {154, 118}
-    };
-    static const TileCoord kNorSmallDense[] = {
-        {155, 118}, {152, 108}, {155, 96}, {164, 84}, {176, 82}, {188, 84},
-        {204, 92}, {208, 106}, {206, 122}, {196, 136}, {178, 138}, {162, 138}
-    };
-    static const TileCoord kElbSmallDense[] = {
-        {52, 192}, {60, 186}, {68, 180}, {72, 170}, {62, 168}, {52, 174}, {46, 184}, {58, 196}
-    };
-    static const TileCoord kElbMidDense[] = {
-        {52, 165}, {62, 155}, {65, 140}, {76, 148}, {72, 168}, {58, 178},
-        {44, 156}, {50, 138}, {70, 126}, {86, 136}, {94, 118}, {108, 92}
-    };
-
     int mapId = 0;
     NSString *mapName = @"Lorencia";
-    NSString *tierTag = @"lor_small";
-    int presetIdx = -10; // -10: kLorSmallDense, -11: kNorSmallDense, -12: kElbSmallDense, -13: kElbMidDense, >=0: g_levelPatrolPresets
+    NSString *tierTag = @"lor_t1";
+    int specCode = -20;
 
-    if (level < 25) {
-        if (isElf) {
-            mapId = 3; mapName = @"Noria";
-            if (level < 13) { presetIdx = -11; tierTag = @"nor_small"; }
-            else { presetIdx = 0; tierTag = @"nor_mid"; }
-        } else if (isSum && (curMap == 51 || gold >= 2000)) {
-            mapId = 51; mapName = @"Elbeland 1";
-            if (level < 13) { presetIdx = -12; tierTag = @"elb_small"; }
-            else { presetIdx = -13; tierTag = @"elb_mid"; }
-        } else {
-            mapId = 0; mapName = @"Lorencia";
-            if (level < 13) { presetIdx = -10; tierTag = @"lor_small"; }
-            else { presetIdx = 1; tierTag = @"lor_mid"; }
-        }
-    } else if (level < 40) {
-        mapId = 2; mapName = @"Devias 1"; presetIdx = 14; tierTag = @"d1";
-    } else if (level < 60) {
-        mapId = 2; mapName = @"Devias 2"; presetIdx = 15; tierTag = @"d2";
-    } else if (level < 95) {
+    if (level <= 7) {
+        if (isElf) { mapId = 3; mapName = @"Noria"; specCode = -23; tierTag = @"nor_t1"; }
+        else if (isSum && (curMap == 51 || gold >= 2000)) { mapId = 51; mapName = @"Elbeland 1"; specCode = -26; tierTag = @"elb_t1"; }
+        else { mapId = 0; mapName = @"Lorencia"; specCode = -20; tierTag = @"lor_t1"; }
+    } else if (level <= 13) {
+        if (isElf) { mapId = 3; mapName = @"Noria"; specCode = -24; tierTag = @"nor_t2"; }
+        else if (isSum && (curMap == 51 || gold >= 2000)) { mapId = 51; mapName = @"Elbeland 1"; specCode = -27; tierTag = @"elb_t2"; }
+        else { mapId = 0; mapName = @"Lorencia"; specCode = -21; tierTag = @"lor_t2"; }
+    } else if (level <= 19) {
+        if (isElf) { mapId = 3; mapName = @"Noria"; specCode = -25; tierTag = @"nor_outer"; }
+        else { mapId = 0; mapName = @"Lorencia"; specCode = -22; tierTag = @"lor_outer"; }
+    } else if (level <= 27) {
+        mapId = 2; mapName = @"Devias 1"; specCode = 14; tierTag = @"d1";
+    } else if (level <= 39) {
+        mapId = 2; mapName = @"Devias 2"; specCode = 15; tierTag = @"d2";
+    } else if (level <= 84) {
         mapId = 2;
-        if (isRanged) { mapName = @"Devias 4"; presetIdx = 3; tierTag = @"d4"; }
-        else { mapName = @"Devias 3"; presetIdx = 2; tierTag = @"d3"; }
-    } else if (level < 120) {
-        mapId = 2; mapName = @"Devias 3"; presetIdx = 16; tierTag = @"d34";
-    } else if (level < 160) {
-        // Lv 120–159: đánh tập trung tại Atlans 1 bãi đông quái, cực an toàn cho Auto!
-        mapId = 7; mapName = @"Atlans 1"; presetIdx = 4; tierTag = @"atl1";
-    } else if (level < 195) {
-        mapId = 7; mapName = @"Atlans 2"; presetIdx = 7; tierTag = @"atl2";
-    } else if (level < 230) {
-        mapId = 7; mapName = @"Atlans 3"; presetIdx = 9; tierTag = @"atl3";
-    } else if (level < 280) {
-        mapId = 8; mapName = @"Tarkan 1"; presetIdx = 10; tierTag = @"tk1";
-    } else if (level < 320) {
-        mapId = 33; mapName = @"Aida"; presetIdx = 12; tierTag = @"aida";
+        if (isRanged) { mapName = @"Devias 4"; specCode = -28; tierTag = @"d4"; }
+        else { mapName = @"Devias 3"; specCode = 2; tierTag = @"d3"; }
+    } else if (level <= 149) {
+        mapId = 7; mapName = @"Atlans 1"; specCode = 4; tierTag = @"atl1";
+    } else if (level <= 184) {
+        mapId = 7; mapName = @"Atlans 2"; specCode = 7; tierTag = @"atl2";
+    } else if (level <= 224) {
+        mapId = 7; mapName = @"Atlans 3"; specCode = 9; tierTag = @"atl3";
+    } else if (level <= 274) {
+        mapId = 8; mapName = @"Tarkan 1"; specCode = 10; tierTag = @"tk1";
+    } else if (level <= 319) {
+        mapId = 33; mapName = @"Aida"; specCode = 12; tierTag = @"aida";
     } else {
-        mapId = 10; mapName = @"Icarus"; presetIdx = 13; tierTag = @"ica";
+        mapId = 10; mapName = @"Icarus"; specCode = 13; tierTag = @"ica";
     }
 
-    // Nếu thiếu 2,000 Zen để Warp sang map mới -> tạm giữ ở bãi quái nhỏ đông quái map tân thủ để farm Zen nhanh trước!
+    // Nếu thiếu 2,000 Zen để Warp sang map mới -> tạm giữ ở bãi quái dày map hiện tại để farm Zen trước!
     if (curMap >= 0 && curMap != mapId && gold < 2000) {
-        if (curMap == 3) { mapId = 3; mapName = @"Noria"; presetIdx = (level < 15) ? -11 : 0; tierTag = @"zen_nor"; }
-        else if (curMap == 51) { mapId = 51; mapName = @"Elbeland 1"; presetIdx = (level < 15) ? -12 : -13; tierTag = @"zen_elb"; }
-        else { mapId = 0; mapName = @"Lorencia"; presetIdx = (level < 15) ? -10 : 1; tierTag = @"zen_lor"; }
+        if (curMap == 3) { mapId = 3; mapName = @"Noria"; specCode = (level <= 7) ? -23 : ((level <= 13) ? -24 : -25); tierTag = @"zen_nor"; }
+        else if (curMap == 51) { mapId = 51; mapName = @"Elbeland 1"; specCode = (level <= 7) ? -26 : -27; tierTag = @"zen_elb"; }
+        else { mapId = 0; mapName = @"Lorencia"; specCode = (level <= 7) ? -20 : ((level <= 13) ? -21 : -22); tierTag = @"zen_lor"; }
     }
 
-    NSMutableArray *wps = [NSMutableArray array];
-    if (presetIdx == -10) {
-        for (int i = 0; i < (int)(sizeof(kLorSmallDense)/sizeof(kLorSmallDense[0])); i++)
-            [wps addObject:@{ @"x": @(kLorSmallDense[i].x), @"y": @(kLorSmallDense[i].y) }];
-    } else if (presetIdx == -11) {
-        for (int i = 0; i < (int)(sizeof(kNorSmallDense)/sizeof(kNorSmallDense[0])); i++)
-            [wps addObject:@{ @"x": @(kNorSmallDense[i].x), @"y": @(kNorSmallDense[i].y) }];
-    } else if (presetIdx == -12) {
-        for (int i = 0; i < (int)(sizeof(kElbSmallDense)/sizeof(kElbSmallDense[0])); i++)
-            [wps addObject:@{ @"x": @(kElbSmallDense[i].x), @"y": @(kElbSmallDense[i].y) }];
-    } else if (presetIdx == -13) {
-        for (int i = 0; i < (int)(sizeof(kElbMidDense)/sizeof(kElbMidDense[0])); i++)
-            [wps addObject:@{ @"x": @(kElbMidDense[i].x), @"y": @(kElbMidDense[i].y) }];
-    } else if (presetIdx >= 0 && presetIdx < g_levelPatrolPresetCount) {
-        const ROLLevelPatrolPreset &pr = g_levelPatrolPresets[presetIdx];
-        for (int i = 0; i < pr.pointCount; i++) {
-            [wps addObject:@{ @"x": @(pr.points[i].x), @"y": @(pr.points[i].y) }];
-        }
-    }
+    NSMutableArray *wps = rolBuildWaypointsForV3Spec(specCode);
     if (wps.count == 0) return nil;
 
     return @{
@@ -573,9 +623,130 @@ static NSDictionary *rolBuildDefaultClassRouteForLevel(ROLSettings *cfg, int lev
     };
 }
 
-// Nạp sẵn toàn bộ lộ trình chuẩn Lv 1–400 (V2: ưu tiên bãi quái nhỏ đông quái ở Lv thấp!) cho cả 6 Class (DK, DW, ELF, MG, DL, SUM)
-// - Mỗi lộ trình chuẩn gắn nhãn is_builtin=@YES ([Auto]), vẫn sửa tay bình thường được (sửa xong tự chuyển [Thủ công]).
-// - Khi nâng cấp lên V2: chỉ thay thế các lộ trình [Auto] cũ chưa sửa, GIỮ NGUYÊN 100% lộ trình [Thủ công] và tự cắt/tránh trùng level!
+static void rolSortSavedRoutesInPlace(NSMutableArray<NSDictionary *> *routes) {
+    [routes sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSString *ca = rolRouteClassCodeFromDict(a);
+        NSString *cb = rolRouteClassCodeFromDict(b);
+        NSComparisonResult cr = [ca compare:cb];
+        if (cr != NSOrderedSame) return cr;
+        int la = a[@"min_level"] ? [a[@"min_level"] intValue] : 9999;
+        int lb = b[@"min_level"] ? [b[@"min_level"] intValue] : 9999;
+        if (la != lb) return (la < lb) ? NSOrderedAscending : NSOrderedDescending;
+        int ma = a[@"max_level"] ? [a[@"max_level"] intValue] : 9999;
+        int mb = b[@"max_level"] ? [b[@"max_level"] intValue] : 9999;
+        return (ma < mb) ? NSOrderedAscending : ((ma > mb) ? NSOrderedDescending : NSOrderedSame);
+    }];
+}
+
+// Nạp / khôi phục bộ lộ trình [Auto] V3 chuẩn địa hình cho 1 Class cụ thể.
+// - replaceManual == NO: chỉ thay thế các lộ trình [Auto] cũ, GIỮ NGUYÊN 100% lộ trình [Thủ công] và tự cắt/tránh trùng level!
+// - replaceManual == YES: xóa toàn bộ lộ trình của Class này và khôi phục trọn bộ [Auto] V3 chuẩn.
+static int rolSeedBuiltinV3RoutesForClass(NSMutableArray<NSDictionary *> *routes, NSString *clsCode, BOOL replaceManual) {
+    if (![routes isKindOfClass:[NSMutableArray class]] || clsCode.length == 0) return 0;
+
+    struct BuiltinBandSpec {
+        int minLv;
+        int maxLv;
+        int mapId;
+        const char *mapName;
+        const char *tag;
+        int specCode;
+    };
+
+    for (NSInteger rIdx = (NSInteger)routes.count - 1; rIdx >= 0; rIdx--) {
+        NSDictionary *ex = routes[rIdx];
+        if (![ex isKindOfClass:[NSDictionary class]]) continue;
+        if (![rolRouteClassCodeFromDict(ex) isEqualToString:clsCode]) continue;
+        if (replaceManual || rolIsBuiltinAutoRoute(ex)) {
+            [routes removeObjectAtIndex:rIdx];
+        }
+    }
+
+    bool occupied[401];
+    memset(occupied, 0, sizeof(occupied));
+    for (NSDictionary *ex in routes) {
+        if (![ex isKindOfClass:[NSDictionary class]]) continue;
+        if (![rolRouteClassCodeFromDict(ex) isEqualToString:clsCode]) continue;
+        if (ex[@"min_level"] == nil || ex[@"max_level"] == nil) continue;
+        int eMin = MAX(0, MIN(400, [ex[@"min_level"] intValue]));
+        int eMax = MAX(0, MIN(400, [ex[@"max_level"] intValue]));
+        if (eMax < eMin) { int t = eMin; eMin = eMax; eMax = t; }
+        for (int lv = eMin; lv <= eMax; lv++) occupied[lv] = true;
+    }
+
+    BOOL isElf = [clsCode isEqualToString:@"ELF"];
+    BOOL isSum = [clsCode isEqualToString:@"SUM"];
+    BOOL isRanged = (isElf || [clsCode isEqualToString:@"DW"] || isSum);
+
+    BuiltinBandSpec bands[12] = {
+        {   1,   7, isElf ? 3 : (isSum ? 51 : 0),
+            isElf ? "Noria T1 (Tân thủ)" : (isSum ? "Elbeland 1 (Tân thủ)" : "Lorencia T1 (Đông)"),
+            isElf ? "nor_t1" : (isSum ? "elb_t1" : "lor_t1"),
+            isElf ? -23 : (isSum ? -26 : -20) },
+        {   8,  13, isElf ? 3 : (isSum ? 51 : 0),
+            isElf ? "Noria T2 (6 Khu)" : (isSum ? "Elbeland 1 (Giữa)" : "Lorencia T2 (Đông-Nam)"),
+            isElf ? "nor_t2" : (isSum ? "elb_t2" : "lor_t2"),
+            isElf ? -24 : (isSum ? -27 : -21) },
+        {  14,  19, isElf ? 3 : 0,
+            isElf ? "Noria Rừng Sâu" : "Lorencia Vành Đai",
+            isElf ? "nor_outer" : "lor_outer",
+            isElf ? -25 : -22 },
+        {  20,  27,  2, "Devias 1", "d1",   14 },
+        {  28,  39,  2, "Devias 2", "d2",   15 },
+        {  40,  84,  2, isRanged ? "Devias 4" : "Devias 3", isRanged ? "d4" : "d3", isRanged ? -28 : 2 },
+        {  85, 149,  7, "Atlans 1", "atl1",  4 },
+        { 150, 184,  7, "Atlans 2", "atl2",  7 },
+        { 185, 224,  7, "Atlans 3", "atl3",  9 },
+        { 225, 274,  8, "Tarkan 1", "tk1",  10 },
+        { 275, 319, 33, "Aida",     "aida", 12 },
+        { 320, 400, 10, "Icarus",   "ica",  13 },
+    };
+
+    int addedCount = 0;
+    for (int bi = 0; bi < 12; bi++) {
+        const BuiltinBandSpec &b = bands[bi];
+        NSMutableArray *wps = rolBuildWaypointsForV3Spec(b.specCode);
+        if (wps.count == 0) continue;
+
+        int lv = b.minLv;
+        int segIdx = 0;
+        while (lv <= b.maxLv) {
+            while (lv <= b.maxLv && occupied[lv]) lv++;
+            if (lv > b.maxLv) break;
+            int segStart = lv;
+            while (lv <= b.maxLv && !occupied[lv]) {
+                occupied[lv] = true;
+                lv++;
+            }
+            int segEnd = lv - 1;
+            NSString *mapName = [NSString stringWithUTF8String:b.mapName];
+            NSString *gateName = nil;
+            TileCoord bestStart = { 128, 128 };
+            rolResolveBestWarpForWaypoints(b.mapId, wps, NULL, &gateName, NULL, NULL, &bestStart, NULL);
+            NSString *rId = (segIdx == 0)
+                ? [NSString stringWithFormat:@"__builtin_%@_%s", clsCode, b.tag]
+                : [NSString stringWithFormat:@"__builtin_%@_%s_%d", clsCode, b.tag, segIdx];
+            segIdx++;
+            NSDictionary *rDict = @{
+                @"id": rId,
+                @"class": clsCode,
+                @"is_builtin": @YES,
+                @"name": [NSString stringWithFormat:@"[%@][Auto] Lv %d-%d | %@", clsCode, segStart, segEnd, mapName],
+                @"min_level": @(segStart),
+                @"max_level": @(segEnd),
+                @"map_id": @(b.mapId),
+                @"map_name": gateName ?: mapName,
+                @"destination": @{ @"x": @(bestStart.x), @"y": @(bestStart.y) },
+                @"waypoints": [wps copy]
+            };
+            [routes addObject:rDict];
+            addedCount++;
+        }
+    }
+    return addedCount;
+}
+
+// Nạp sẵn toàn bộ lộ trình chuẩn V3 (tọa độ địa hình verified 100% LOS từ bản cũ v1.2.8 + mốc cấp tối ưu) cho cả 6 Class
 static void rolSeedDefaultClassRoutesIfNeeded(NSMutableArray<NSDictionary *> *routes) {
     static BOOL s_didSeedMemoryCheck = NO;
     if (s_didSeedMemoryCheck) return;
@@ -586,164 +757,72 @@ static void rolSeedDefaultClassRoutesIfNeeded(NSMutableArray<NSDictionary *> *ro
         s_didSeedMemoryCheck = YES;
 
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-        static const TileCoord kLorSmallSeed[] = {
-            {148, 108}, {155, 106}, {162, 112}, {164, 122}, {162, 134},
-            {157, 142}, {146, 103}, {136, 103}, {126, 106}, {154, 118}
-        };
-        static const TileCoord kNorSmallSeed[] = {
-            {155, 118}, {152, 108}, {155, 96}, {164, 84}, {176, 82}, {188, 84},
-            {204, 92}, {208, 106}, {206, 122}, {196, 136}, {178, 138}, {162, 138}
-        };
-        static const TileCoord kElbSmallSeed[] = {
-            {52, 192}, {60, 186}, {68, 180}, {72, 170}, {62, 168}, {52, 174}, {46, 184}, {58, 196}
-        };
-        static const TileCoord kElbMidSeed[] = {
-            {52, 165}, {62, 155}, {65, 140}, {76, 148}, {72, 168}, {58, 178},
-            {44, 156}, {50, 138}, {70, 126}, {86, 136}, {94, 118}, {108, 92}
-        };
-
-        struct BuiltinBandSpec {
-            int minLv;
-            int maxLv;
-            int mapId;
-            const char *mapName;
-            const char *tag;
-            int presetIdx; // -10:LorSmall, -11:NorSmall, -12:ElbSmall, -13:ElbMid, >=0:g_levelPatrolPresets
-        };
-
         bool anyAdded = false;
         for (int ci = 0; ci < kRolRouteClassOptionCount; ci++) {
             NSString *clsCode = [NSString stringWithUTF8String:kRolRouteClassOptions[ci].code];
-            NSString *seedKeyV2 = [NSString stringWithFormat:@"ROL_SeededBuiltinRoutesV2_%@", clsCode];
-            if ([defaults boolForKey:seedKeyV2]) continue;
+            NSString *seedKeyV3 = [NSString stringWithFormat:@"ROL_SeededBuiltinRoutesV3_%@", clsCode];
+            if ([defaults boolForKey:seedKeyV3]) continue;
 
-            // Gỡ các lộ trình [Auto] V1 cũ của class này để thay bằng V2 (ưu tiên bãi quái nhỏ đông quái ở Lv thấp), GIỮ NGUYÊN 100% lộ trình [Thủ công]!
-            for (NSInteger rIdx = (NSInteger)routes.count - 1; rIdx >= 0; rIdx--) {
-                NSDictionary *ex = routes[rIdx];
-                if (![ex isKindOfClass:[NSDictionary class]]) continue;
-                if ([rolRouteClassCodeFromDict(ex) isEqualToString:clsCode] && rolIsBuiltinAutoRoute(ex)) {
-                    [routes removeObjectAtIndex:rIdx];
-                    anyAdded = true;
-                }
-            }
-
-            // Đánh dấu các mốc level đã được bao phủ bởi lộ trình [Thủ công] của class này -> tuyệt đối không tạo chồng lấn!
-            bool occupied[401];
-            memset(occupied, 0, sizeof(occupied));
-            for (NSDictionary *ex in routes) {
-                if (![ex isKindOfClass:[NSDictionary class]]) continue;
-                if (![rolRouteClassCodeFromDict(ex) isEqualToString:clsCode]) continue;
-                if (ex[@"min_level"] == nil || ex[@"max_level"] == nil) continue;
-                int eMin = MAX(0, MIN(400, [ex[@"min_level"] intValue]));
-                int eMax = MAX(0, MIN(400, [ex[@"max_level"] intValue]));
-                if (eMax < eMin) { int t = eMin; eMin = eMax; eMax = t; }
-                for (int lv = eMin; lv <= eMax; lv++) occupied[lv] = true;
-            }
-
-            BOOL isElf = [clsCode isEqualToString:@"ELF"];
-            BOOL isSum = [clsCode isEqualToString:@"SUM"];
-            BOOL isRanged = (isElf || [clsCode isEqualToString:@"DW"] || isSum);
-
-            BuiltinBandSpec bands[12] = {
-                {   1,  12, isElf ? 3 : (isSum ? 51 : 0),
-                    isElf ? "Noria (Quái nhỏ)" : (isSum ? "Elbeland 1 (Quái nhỏ)" : "Lorencia (Quái nhỏ)"),
-                    isElf ? "nor_small" : (isSum ? "elb_small" : "lor_small"),
-                    isElf ? -11 : (isSum ? -12 : -10) },
-                {  13,  24, isElf ? 3 : (isSum ? 51 : 0),
-                    isElf ? "Noria" : (isSum ? "Elbeland 1" : "Lorencia"),
-                    isElf ? "nor_mid" : (isSum ? "elb_mid" : "lor_mid"),
-                    isElf ? 0 : (isSum ? -13 : 1) },
-                {  25,  39,  2, "Devias 1", "d1",   14 },
-                {  40,  59,  2, "Devias 2", "d2",   15 },
-                {  60,  94,  2, isRanged ? "Devias 4" : "Devias 3", isRanged ? "d4" : "d3", isRanged ? 3 : 2 },
-                {  95, 119,  2, "Devias 3", "d34",  16 },
-                { 120, 159,  7, "Atlans 1", "atl1",  4 },
-                { 160, 194,  7, "Atlans 2", "atl2",  7 },
-                { 195, 229,  7, "Atlans 3", "atl3",  9 },
-                { 230, 279,  8, "Tarkan 1", "tk1",  10 },
-                { 280, 319, 33, "Aida",     "aida", 12 },
-                { 320, 400, 10, "Icarus",   "ica",  13 },
-            };
-
-            for (int bi = 0; bi < 12; bi++) {
-                const BuiltinBandSpec &b = bands[bi];
-                NSMutableArray *wps = [NSMutableArray array];
-                if (b.presetIdx == -10) {
-                    for (int k = 0; k < (int)(sizeof(kLorSmallSeed)/sizeof(kLorSmallSeed[0])); k++)
-                        [wps addObject:@{ @"x": @(kLorSmallSeed[k].x), @"y": @(kLorSmallSeed[k].y) }];
-                } else if (b.presetIdx == -11) {
-                    for (int k = 0; k < (int)(sizeof(kNorSmallSeed)/sizeof(kNorSmallSeed[0])); k++)
-                        [wps addObject:@{ @"x": @(kNorSmallSeed[k].x), @"y": @(kNorSmallSeed[k].y) }];
-                } else if (b.presetIdx == -12) {
-                    for (int k = 0; k < (int)(sizeof(kElbSmallSeed)/sizeof(kElbSmallSeed[0])); k++)
-                        [wps addObject:@{ @"x": @(kElbSmallSeed[k].x), @"y": @(kElbSmallSeed[k].y) }];
-                } else if (b.presetIdx == -13) {
-                    for (int k = 0; k < (int)(sizeof(kElbMidSeed)/sizeof(kElbMidSeed[0])); k++)
-                        [wps addObject:@{ @"x": @(kElbMidSeed[k].x), @"y": @(kElbMidSeed[k].y) }];
-                } else if (b.presetIdx >= 0 && b.presetIdx < g_levelPatrolPresetCount) {
-                    const ROLLevelPatrolPreset &pr = g_levelPatrolPresets[b.presetIdx];
-                    for (int k = 0; k < pr.pointCount; k++) {
-                        [wps addObject:@{ @"x": @(pr.points[k].x), @"y": @(pr.points[k].y) }];
-                    }
-                }
-                if (wps.count == 0) continue;
-
-                int lv = b.minLv;
-                int segIdx = 0;
-                while (lv <= b.maxLv) {
-                    while (lv <= b.maxLv && occupied[lv]) lv++;
-                    if (lv > b.maxLv) break;
-                    int segStart = lv;
-                    while (lv <= b.maxLv && !occupied[lv]) {
-                        occupied[lv] = true;
-                        lv++;
-                    }
-                    int segEnd = lv - 1;
-                    NSString *mapName = [NSString stringWithUTF8String:b.mapName];
-                    NSString *gateName = nil;
-                    TileCoord bestStart = { 128, 128 };
-                    rolResolveBestWarpForWaypoints(b.mapId, wps, NULL, &gateName, NULL, NULL, &bestStart, NULL);
-                    NSString *rId = (segIdx == 0)
-                        ? [NSString stringWithFormat:@"__builtin_%@_%s", clsCode, b.tag]
-                        : [NSString stringWithFormat:@"__builtin_%@_%s_%d", clsCode, b.tag, segIdx];
-                    segIdx++;
-                    NSDictionary *rDict = @{
-                        @"id": rId,
-                        @"class": clsCode,
-                        @"is_builtin": @YES,
-                        @"name": [NSString stringWithFormat:@"[%@][Auto] Lv %d-%d | %@", clsCode, segStart, segEnd, mapName],
-                        @"min_level": @(segStart),
-                        @"max_level": @(segEnd),
-                        @"map_id": @(b.mapId),
-                        @"map_name": gateName ?: mapName,
-                        @"destination": @{ @"x": @(bestStart.x), @"y": @(bestStart.y) },
-                        @"waypoints": [wps copy]
-                    };
-                    [routes addObject:rDict];
-                    anyAdded = true;
-                }
-            }
-            [defaults setBool:YES forKey:seedKeyV2];
+            int added = rolSeedBuiltinV3RoutesForClass(routes, clsCode, NO);
+            if (added > 0) anyAdded = true;
+            [defaults setBool:YES forKey:seedKeyV3];
         }
 
         if (anyAdded) {
-            [routes sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-                NSString *ca = rolRouteClassCodeFromDict(a);
-                NSString *cb = rolRouteClassCodeFromDict(b);
-                NSComparisonResult cr = [ca compare:cb];
-                if (cr != NSOrderedSame) return cr;
-                int la = a[@"min_level"] ? [a[@"min_level"] intValue] : 9999;
-                int lb = b[@"min_level"] ? [b[@"min_level"] intValue] : 9999;
-                if (la != lb) return (la < lb) ? NSOrderedAscending : NSOrderedDescending;
-                int ma = a[@"max_level"] ? [a[@"max_level"] intValue] : 9999;
-                int mb = b[@"max_level"] ? [b[@"max_level"] intValue] : 9999;
-                return (ma < mb) ? NSOrderedAscending : ((ma > mb) ? NSOrderedDescending : NSOrderedSame);
-            }];
+            rolSortSavedRoutesInPlace(routes);
             [defaults synchronize];
             savePersistentCustomRoutes(routes);
-            ROL_Log(@"[ROLAuto Route] 🗺️ Đã nạp bộ lộ trình [Auto] V2 (ưu tiên bãi quái nhỏ đông quái ở Lv thấp) cho 6 Class!");
+            ROL_Log(@"[ROLAuto Route] 🗺️ Đã nạp bộ lộ trình [Auto] V3 (địa hình verified 100%% LOS) cho 6 Class!");
         }
     }
+}
+
+// Khôi phục / cập nhật lộ trình [Auto] V3 cho 1 Class từ giao diện UI
+static int rolRestoreBuiltinRoutesForClass(ROLSettings *cfg, NSString *clsCode, BOOL replaceManual) {
+    if (!cfg || clsCode.length == 0) return 0;
+    int added = 0;
+    @synchronized(cfg) {
+        added = rolSeedBuiltinV3RoutesForClass(cfg.customSavedRoutes, clsCode, replaceManual);
+        rolSortSavedRoutesInPlace(cfg.customSavedRoutes);
+        savePersistentCustomRoutes(cfg.customSavedRoutes);
+    }
+    [cfg save];
+    return added;
+}
+
+// Van an toàn khi tử vong >= 2 lần trong 3 phút ở bãi hiện tại -> tạm hạ xuống lộ trình bậc thấp hơn liền kề trong 10 phút
+static BOOL rolTriggerRouteStepDown(ROLSettings *cfg, NSTimeInterval now) {
+    if (!cfg || !cfg.autoSelectRouteByLevel || cfg.heroLevel <= 7) return NO;
+    NSString *heroCls = rolDetectHeroClassCode(cfg);
+    if (heroCls.length == 0) return NO;
+    int effLv = (s_routeStepDownUntil > now && s_routeStepDownMaxLv > 0)
+        ? MIN((int)cfg.heroLevel, s_routeStepDownMaxLv)
+        : (int)cfg.heroLevel;
+    NSDictionary *curRoute = rolFindMatchingSavedRouteForLevel(cfg, effLv);
+    int curMinLv = curRoute && curRoute[@"min_level"] ? [curRoute[@"min_level"] intValue] : effLv;
+    if (curMinLv <= 1) return NO;
+
+    NSDictionary *prevRoute = nil;
+    int bestPrevMax = -1;
+    @synchronized(cfg) {
+        for (NSDictionary *r in cfg.customSavedRoutes) {
+            if (![r isKindOfClass:[NSDictionary class]]) continue;
+            if (![rolRouteClassCodeFromDict(r) isEqualToString:heroCls]) continue;
+            if (r[@"max_level"] == nil) continue;
+            int rMax = [r[@"max_level"] intValue];
+            if (rMax < curMinLv && rMax > bestPrevMax) {
+                bestPrevMax = rMax;
+                prevRoute = r;
+            }
+        }
+    }
+    if (!prevRoute || bestPrevMax <= 0) return NO;
+
+    s_routeStepDownMaxLv = bestPrevMax;
+    s_routeStepDownUntil = now + 600.0; // Hạ bãi an toàn 10 phút rồi tự quay lại
+    ROL_Log(@"[ROLAuto Safety] 🛡️ Chết liên tiếp tại bãi Lv%d+ -> Tạm hạ xuống bãi an toàn [%@] trong 10 phút!",
+            curMinLv, rolFormatSavedRouteDisplayTitle(prevRoute));
+    return rolApplySavedRoute(prevRoute, cfg, YES);
 }
 
 // Đảm bảo nhân vật luôn được gán đúng lộ trình (Auto khớp Class+Level hoặc Manual đang chọn ở tab Điều khiển), đặc biệt sau khi về Lorencia/Noria mua HP/MP!
@@ -773,11 +852,21 @@ static BOOL rolEnsureActiveRouteApplied(ROLSettings *cfg, BOOL triggerNavAndWarp
     }
     if (cfg.autoSelectRouteByLevel) {
         if (cfg.heroLevel > 0) {
-            // Ưu tiên 1: Lộ trình người dùng tự vẽ khớp Class + Level
-            targetRoute = rolFindMatchingSavedRouteForLevel(cfg, (int)cfg.heroLevel);
-            // Ưu tiên 2: Lộ trình chuẩn tích hợp sẵn theo Class + Level (Lv 1 -> 150+ cho mọi Class!)
+            NSTimeInterval nowStep = [NSDate timeIntervalSinceReferenceDate];
+            int effectiveLevel = (int)cfg.heroLevel;
+            if (s_routeStepDownUntil > 0) {
+                if (nowStep < s_routeStepDownUntil && s_routeStepDownMaxLv > 0) {
+                    effectiveLevel = MIN(effectiveLevel, s_routeStepDownMaxLv);
+                } else {
+                    s_routeStepDownUntil = 0;
+                    s_routeStepDownMaxLv = 0;
+                }
+            }
+            // Ưu tiên 1: Lộ trình người dùng tự vẽ / bộ Auto V3 khớp Class + Level
+            targetRoute = rolFindMatchingSavedRouteForLevel(cfg, effectiveLevel);
+            // Ưu tiên 2: Lộ trình chuẩn tích hợp sẵn theo Class + Level
             if (!targetRoute) {
-                targetRoute = rolBuildDefaultClassRouteForLevel(cfg, (int)cfg.heroLevel);
+                targetRoute = rolBuildDefaultClassRouteForLevel(cfg, effectiveLevel);
             }
         }
     }
@@ -891,6 +980,7 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
 @interface ROLRouteMapCanvasView : UIView {
     uint8_t _walkGrid[128 * 128];
     BOOL _hasWalkGrid;
+    NSInteger _draggingPinIdx;
 }
 @property (nonatomic, assign) int mapId;
 @property (nonatomic, strong) UIImage *terrainImage;
@@ -912,8 +1002,12 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         self.layer.borderColor = [UIColor colorWithRed:0.25 green:0.55 blue:0.85 alpha:0.9].CGColor;
         self.clipsToBounds = YES;
         self.pins = [NSMutableArray array];
+        _draggingPinIdx = -1;
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleMapTap:)];
         [self addGestureRecognizer:tap];
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleMapPan:)];
+        pan.maximumNumberOfTouches = 1;
+        [self addGestureRecognizer:pan];
     }
     return self;
 }
@@ -1027,6 +1121,45 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     if (self.onPinsChanged) {
         self.onPinsChanged([NSString stringWithFormat:@"📌 Đã ghim #%lu: (%d, %d)",
                             (unsigned long)self.pins.count, finalTile.x, finalTile.y]);
+    }
+}
+
+- (void)handleMapPan:(UIPanGestureRecognizer *)gr {
+    CGPoint pt = [gr locationInView:self];
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        _draggingPinIdx = -1;
+        CGFloat bestD = 18.0;
+        for (NSInteger i = (NSInteger)self.pins.count - 1; i >= 0; i--) {
+            NSDictionary *p = self.pins[i];
+            CGPoint pp = [self tileToViewPointX:[p[@"x"] intValue] y:[p[@"y"] intValue]];
+            CGFloat d = hypot(pt.x - pp.x, pt.y - pp.y);
+            if (d < bestD) {
+                bestD = d;
+                _draggingPinIdx = i;
+            }
+        }
+        [self setNeedsDisplay];
+    } else if (gr.state == UIGestureRecognizerStateChanged) {
+        if (_draggingPinIdx >= 0 && _draggingPinIdx < (NSInteger)self.pins.count) {
+            TileCoord liveTile = [self viewPointToTile:pt];
+            self.pins[_draggingPinIdx] = @{ @"x": @(liveTile.x), @"y": @(liveTile.y) };
+            [self setNeedsDisplay];
+        }
+    } else if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled) {
+        if (_draggingPinIdx >= 0 && _draggingPinIdx < (NSInteger)self.pins.count) {
+            TileCoord rawTile = [self viewPointToTile:pt];
+            TileCoord snapped = [self snapTileToWalkGrid:rawTile];
+            self.pins[_draggingPinIdx] = @{ @"x": @(snapped.x), @"y": @(snapped.y) };
+            NSInteger movedIdx = _draggingPinIdx;
+            _draggingPinIdx = -1;
+            [self setNeedsDisplay];
+            if (self.onPinsChanged) {
+                self.onPinsChanged([NSString stringWithFormat:@"✋ Đã dời ghim #%ld -> (%d, %d)",
+                                    (long)(movedIdx + 1), snapped.x, snapped.y]);
+            }
+        } else {
+            _draggingPinIdx = -1;
+        }
     }
 }
 
@@ -1194,11 +1327,19 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         int px = [self.pins[i][@"x"] intValue];
         int py = [self.pins[i][@"y"] intValue];
         CGPoint pt = [self tileToViewPointX:px y:py];
-        [[UIColor colorWithRed:0.92 green:0.18 blue:0.22 alpha:0.95] setFill];
-        CGContextFillEllipseInRect(ctx, CGRectMake(pt.x - 6.5, pt.y - 6.5, 13.0, 13.0));
+        BOOL isDragging = ((NSInteger)i == _draggingPinIdx);
+        if (isDragging) {
+            [[UIColor colorWithRed:1.0 green:0.85 blue:0.15 alpha:0.45] setFill];
+            CGContextFillEllipseInRect(ctx, CGRectMake(pt.x - 11.0, pt.y - 11.0, 22.0, 22.0));
+            [[UIColor colorWithRed:1.0 green:0.78 blue:0.10 alpha:1.0] setFill];
+        } else {
+            [[UIColor colorWithRed:0.92 green:0.18 blue:0.22 alpha:0.95] setFill];
+        }
+        CGFloat rad = isDragging ? 8.0 : 6.5;
+        CGContextFillEllipseInRect(ctx, CGRectMake(pt.x - rad, pt.y - rad, rad * 2.0, rad * 2.0));
         [[UIColor whiteColor] setStroke];
-        CGContextSetLineWidth(ctx, 1.2);
-        CGContextStrokeEllipseInRect(ctx, CGRectMake(pt.x - 6.5, pt.y - 6.5, 13.0, 13.0));
+        CGContextSetLineWidth(ctx, isDragging ? 1.8 : 1.2);
+        CGContextStrokeEllipseInRect(ctx, CGRectMake(pt.x - rad, pt.y - rad, rad * 2.0, rad * 2.0));
 
         NSString *numStr = [NSString stringWithFormat:@"%lu", (unsigned long)(i + 1)];
         CGSize sz = [numStr sizeWithAttributes:pinNumAttr];
@@ -1308,9 +1449,9 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     y += 28;
 
     _lblLastAction = [[UILabel alloc] initWithFrame:CGRectMake(sx, y, swIn, 16)];
-    _lblLastAction.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightMedium];
+    _lblLastAction.font = [UIFont systemFontOfSize:7.5 weight:UIFontWeightMedium];
     _lblLastAction.textColor = [UIColor colorWithRed:0.45 green:0.95 blue:0.65 alpha:1.0];
-    _lblLastAction.text = @"Chạm bản đồ để ghim (chạm điểm để bỏ)";
+    _lblLastAction.text = @"Chạm trống: Ghim | Chạm ghim: Xóa | Kéo: Dời";
     [card addSubview:_lblLastAction];
     y += 18;
 
@@ -1338,24 +1479,34 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     [card addSubview:btnPinHere];
     y += 27;
 
-    CGFloat halfW = floor((swIn - 4.0) * 0.5);
+    CGFloat thirdW = floor((swIn - 6.0) / 3.0);
     UIButton *btnUndo = [UIButton buttonWithType:UIButtonTypeSystem];
-    btnUndo.frame = CGRectMake(sx, y, halfW, 23);
+    btnUndo.frame = CGRectMake(sx, y, thirdW, 23);
     btnUndo.backgroundColor = [UIColor colorWithRed:0.82 green:0.48 blue:0.12 alpha:1.0];
     btnUndo.layer.cornerRadius = 5.0;
-    [btnUndo setTitle:@"↩️ Hoàn tác" forState:UIControlStateNormal];
+    [btnUndo setTitle:@"↩️ Lùi" forState:UIControlStateNormal];
     [btnUndo setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btnUndo.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
+    btnUndo.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
     [btnUndo addTarget:self action:@selector(undoTapped) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:btnUndo];
 
+    UIButton *btnReverse = [UIButton buttonWithType:UIButtonTypeSystem];
+    btnReverse.frame = CGRectMake(sx + thirdW + 3.0, y, thirdW, 23);
+    btnReverse.backgroundColor = [UIColor colorWithRed:0.35 green:0.36 blue:0.76 alpha:1.0];
+    btnReverse.layer.cornerRadius = 5.0;
+    [btnReverse setTitle:@"🔀 Đảo" forState:UIControlStateNormal];
+    [btnReverse setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    btnReverse.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
+    [btnReverse addTarget:self action:@selector(reverseTapped) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:btnReverse];
+
     UIButton *btnClear = [UIButton buttonWithType:UIButtonTypeSystem];
-    btnClear.frame = CGRectMake(sx + halfW + 4.0, y, swIn - halfW - 4.0, 23);
+    btnClear.frame = CGRectMake(sx + (thirdW + 3.0) * 2.0, y, swIn - (thirdW + 3.0) * 2.0, 23);
     btnClear.backgroundColor = [UIColor colorWithRed:0.75 green:0.22 blue:0.22 alpha:1.0];
     btnClear.layer.cornerRadius = 5.0;
-    [btnClear setTitle:@"🗑️ Xóa hết" forState:UIControlStateNormal];
+    [btnClear setTitle:@"🗑️ Xóa" forState:UIControlStateNormal];
     [btnClear setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btnClear.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
+    btnClear.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
     [btnClear addTarget:self action:@selector(clearTapped) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:btnClear];
     y += 27;
@@ -1427,6 +1578,14 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     [_canvas.pins removeLastObject];
     [_canvas setNeedsDisplay];
     [self refreshSidebarWithAction:@"↩️ Đã hoàn tác điểm ghim cuối"];
+}
+
+- (void)reverseTapped {
+    if (_canvas.pins.count < 2) return;
+    NSArray *rev = [[_canvas.pins reverseObjectEnumerator] allObjects];
+    [_canvas.pins setArray:rev];
+    [_canvas setNeedsDisplay];
+    [self refreshSidebarWithAction:@"🔀 Đã đảo ngược thứ tự các điểm ghim"];
 }
 
 - (void)clearTapped {
