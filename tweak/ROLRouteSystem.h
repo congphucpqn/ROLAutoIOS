@@ -403,12 +403,8 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
 }
 
 // Đảm bảo nhân vật luôn được gán đúng lộ trình (Auto khớp Class+Level hoặc Manual đang chọn ở tab Điều khiển), đặc biệt sau khi về Lorencia/Noria mua HP/MP!
-// LƯU Ý: Khi nhân vật đạt Lv 150 và đang săn vật phẩm Nhiệm Vụ Chuyển Chức (Q150), lộ trình bãi săn Q150 (Lost Tower / Atlans) luôn được ưu tiên hơn!
 static BOOL rolEnsureActiveRouteApplied(ROLSettings *cfg, BOOL triggerNavAndWarp) {
     if (!cfg) return NO;
-    if (isQ150HuntPriorityActive(cfg)) {
-        return NO;
-    }
     rolMigrateSavedRoutesClassToDK(cfg.customSavedRoutes);
     NSDictionary *targetRoute = nil;
     NSString *curActiveId = nil;
