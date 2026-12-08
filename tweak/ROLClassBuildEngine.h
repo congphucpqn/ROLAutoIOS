@@ -688,13 +688,28 @@ static bool rolResolveClassSkillItemInfo(int cat, int sub, NSString *itemName, R
     bool reqC2 = false;
 
     if (cls == ROLHeroClass::DW && cat == 15) {
-        // DW Build: Fire Ball (starter) -> Meteorite (2) & Flame (5) (auto-picks higher damage!), plus Energy Ball / Evil Spirit
-        if (sub == 1 || [nm containsString:@"meteorite"] || [nm containsString:@"thiên thạch"]) { skId = 2; reqEne = 104; }
-        else if (sub == 4 || [nm containsString:@"flame"] || [nm containsString:@"ngọn lửa"] || [nm containsString:@"cột lửa"]) { skId = 5; reqEne = 160; }
-        else if (sub == 3 || [nm containsString:@"fire ball"] || [nm containsString:@"cầu lửa"]) { skId = 4; reqEne = 40; }
+        // Riêng DW: hỗ trợ TOÀN BỘ sách phép DW (15:0..15:18, 15:28) — nhặt được skill nào chưa có là giữ & học ngay!
+        // Lưu ý: Flame (15:4, Skill 5) không bán trong shop mà rớt ngoài bãi.
+        if (sub == 0 || [nm containsString:@"poison"] || [nm containsString:@"độc"]) { skId = 1; reqEne = 40; }
+        else if (sub == 1 || [nm containsString:@"meteorite"] || [nm containsString:@"thiên thạch"]) { skId = 2; reqEne = 104; }
+        else if (sub == 2 || ([nm containsString:@"lightning"] && ![nm containsString:@"chain"] && ![nm containsString:@"shock"]) || [nm containsString:@"sét"]) { skId = 3; reqEne = 72; }
+        else if (sub == 3 || [nm containsString:@"fire ball"] || [nm containsString:@"fireball"] || [nm containsString:@"cầu lửa"]) { skId = 4; reqEne = 40; }
+        else if (sub == 4 || ([nm containsString:@"flame"] && ![nm containsString:@"strike"]) || [nm containsString:@"ngọn lửa"] || [nm containsString:@"cột lửa"]) { skId = 5; reqEne = 160; }
+        else if (sub == 5 || ([nm containsString:@"teleport"] && ![nm containsString:@"ally"]) || [nm containsString:@"dịch chuyển"]) { skId = 6; reqEne = 88; }
+        else if (sub == 6 || ([nm containsString:@"ice"] && ![nm containsString:@"storm"] && ![nm containsString:@"arrow"]) || [nm containsString:@"đóng băng"]) { skId = 7; reqEne = 120; }
+        else if (sub == 7 || [nm containsString:@"twister"] || [nm containsString:@"lốc xoáy"]) { skId = 8; reqEne = 136; }
+        else if (sub == 8 || [nm containsString:@"evil spirit"] || [nm containsString:@"quỷ hồn"] || [nm containsString:@"triệu hồn"]) { skId = 9; reqEne = 220; }
+        else if (sub == 9 || [nm containsString:@"hellfire"] || [nm containsString:@"hell fire"] || [nm containsString:@"lửa địa ngục"]) { skId = 10; reqEne = 260; }
         else if (sub == 10 || [nm containsString:@"power wave"] || [nm containsString:@"sóng năng lượng"]) { skId = 11; reqEne = 56; }
-        else if (sub == 2 || [nm containsString:@"lightning"] || [nm containsString:@"sét"]) { skId = 3; reqEne = 72; }
-        else if (sub == 15 || [nm containsString:@"soul barrier"] || [nm containsString:@"mana shield"]) { skId = 16; reqEne = 126; }
+        else if (sub == 11 || [nm containsString:@"aqua beam"] || [nm containsString:@"cột nước"]) { skId = 12; reqEne = 345; }
+        else if (sub == 12 || [nm containsString:@"cometfall"] || [nm containsString:@"comet fall"] || [nm containsString:@"sao băng"]) { skId = 13; reqEne = 320; }
+        else if (sub == 13 || [nm containsString:@"inferno"] || [nm containsString:@"vòng lửa"]) { skId = 14; reqEne = 370; }
+        else if (sub == 14 || [nm containsString:@"teleport ally"]) { skId = 15; reqEne = 420; }
+        else if (sub == 15 || [nm containsString:@"soul barrier"] || [nm containsString:@"mana shield"] || [nm containsString:@"vòng tròn năng lượng"]) { skId = 16; reqEne = 126; }
+        else if (sub == 16 || [nm containsString:@"decay"] || [nm containsString:@"độc tố"]) { skId = 38; reqEne = 445; reqC2 = true; }
+        else if (sub == 17 || [nm containsString:@"ice storm"] || [nm containsString:@"mưa băng tuyết"]) { skId = 39; reqEne = 435; reqC2 = true; }
+        else if (sub == 18 || [nm containsString:@"nova"] || [nm containsString:@"bùng nổ"]) { skId = 40; reqEne = 458; reqC2 = true; }
+        else if (sub == 28 || [nm containsString:@"wizardry"] || [nm containsString:@"magic power"]) { skId = 233; reqEne = 220; reqC2 = true; }
     } else if (cls == ROLHeroClass::MG) {
         // Combat STR-MG targeting Fire Slash (55) + Twisting Slash (41) + Impale (47) + Flame Strike (236)
         if (cat == 12) {
@@ -858,7 +873,7 @@ static int rolSelectHelperMainSkillForClass(void *bootstrap, ROLSettings *cfg) {
         }
         if (hasFlame) return (maxMp >= 55 && curMp >= 50) ? 5 : (knows(4) ? 4 : (knows(17) ? 17 : 5));
         if (hasMeteorite) return 2;
-        for (int sk : {4, 11, 3, 17}) { // Fire Ball -> Power Wave -> Lightning -> Energy Ball
+        for (int sk : {8, 3, 11, 4, 1, 17}) { // Twister -> Lightning -> Power Wave -> Fire Ball -> Poison -> Energy Ball
             if (knows(sk)) return sk;
         }
         return 0;
@@ -1125,15 +1140,19 @@ static bool rolSelectClassShopPlans(void *bootstrap, void *login, ROLSettings *c
         if (o.price > 0 && st.gold >= 0 && st.gold < o.price) continue;
 
         if (o.group == 7) {
-            // Skill Scroll / Orb (DW Meteorite/Flame/FireBall, SUM DrainLife/ChainLightning, etc.)
+            // Skill Scroll / Orb trong Shop (DW: chỉ mua các skill farm chủ lực có bán ở Pasi như Meteorite/FireBall/PowerWave/Lightning/SoulBarrier; Flame rớt ngoài bãi không bán trong shop)
             if (o.itemType < 0) continue;
             int c = o.itemType / 512, sb = o.itemType % 512;
+            if (st.cls == ROLHeroClass::DW) {
+                if (o.scrollSkillId != 2 && o.scrollSkillId != 4 && o.scrollSkillId != 11 &&
+                    o.scrollSkillId != 3 && o.scrollSkillId != 8 && o.scrollSkillId != 16) continue;
+            }
             if (!rolIsUnlearnedSkillItemWanted(bootstrap, login, c, sb, nil, cfg, -1, NULL)) continue;
             if (o.scrollReqEne > 0 && st.ene + 25 < o.scrollReqEne) continue;
-            // Prioritize Meteorite(2) / Flame(5) / FireBall(4) for DW
             int sc = 100;
-            if (o.scrollSkillId == 5 || o.scrollSkillId == 2) sc = 300;
+            if (o.scrollSkillId == 2) sc = 300; // Meteorite ưu tiên mua hàng đầu ở Pasi
             else if (o.scrollSkillId == 4 || o.scrollSkillId == 215 || o.scrollSkillId == 230) sc = 220;
+            else if (o.scrollSkillId == 11 || o.scrollSkillId == 3 || o.scrollSkillId == 8 || o.scrollSkillId == 16) sc = 180;
             if (sc > chosenScore[7]) { chosenScore[7] = sc; outSlots[7] = o.slot; any = true; }
             continue;
         }

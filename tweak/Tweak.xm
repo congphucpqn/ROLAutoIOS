@@ -32022,8 +32022,12 @@ static void hook_GameBootstrap_Update(void *self) {
                     if (isDkAutoBuild(cfg) && skId != 43 && skId != 47) continue;
                     if (!rolIsUnlearnedSkillItemWanted(self, loginClient, oCat, oSub, oName, cfg, (int)os, NULL)) continue;
                     if (reqC2 && !curEvolved) continue;
-                    if (reqLvl > 0 && cfg.heroLevel > 0 && cfg.heroLevel < reqLvl) continue;
-                    if (reqEne > 0 && curOrbEne > 0 && curOrbEne < reqEne) continue;
+                    int realStr = 0, realAgi = 0, realEne = 0, realLvl = 0;
+                    getByteObjItemRequirements(orbObj, &realStr, &realAgi, &realEne, &realLvl, NULL);
+                    int effReqLvl = (realLvl > 0) ? realLvl : reqLvl;
+                    int effReqEne = (realEne > 0) ? realEne : reqEne;
+                    if (effReqLvl > 0 && cfg.heroLevel > 0 && cfg.heroLevel < effReqLvl) continue;
+                    if (effReqEne > 0 && curOrbEne > 0 && curOrbEne < effReqEne) continue;
                     if (!canHeroCurrentlyEquipByteObj(loginClient, cfg, orbObj, NULL, NULL)) continue;
                     candidateOrbSlot = (int)os;
                     candidateSkillId = skId;
@@ -32035,8 +32039,9 @@ static void hook_GameBootstrap_Update(void *self) {
                     ROLHumanPersona orbPersona = getHumanPersona(cfg);
                     if (s_pendingOrbSlot != candidateOrbSlot) {
                         s_pendingOrbSlot = candidateOrbSlot;
-                        // Chờ 1.8 - 4.4s tự nhiên như người chơi mở túi đồ đọc thông tin viên Ngọc trước khi bấm học
-                        s_orbReadyToUseAt = isDkAutoBuild(cfg) ? now :
+                        // DK Build & DW Scroll: học ngay khi nhặt được và đủ yêu cầu!
+                        bool learnFast = (isDkAutoBuild(cfg) || rolGetHeroClass(cfg) == ROLHeroClass::DW);
+                        s_orbReadyToUseAt = learnFast ? now :
                             now + rolHumanAsymRand(1.8, 4.4, orbPersona.seed ^ 0x0B12u) * orbPersona.tempoScale;
                     }
                     if (now >= s_orbReadyToUseAt && (now - s_lastOrbUseSentAt >= 3.8)) {
