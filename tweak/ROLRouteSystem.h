@@ -47,31 +47,46 @@ static inline NSString *rolRouteClassCodeFromDict(NSDictionary *route) {
     return @"DK"; // Chuyển mặc định các lộ trình cũ sang class DK
 }
 
+static inline BOOL rolIsBuiltinAutoRoute(NSDictionary *route) {
+    if (![route isKindOfClass:[NSDictionary class]]) return NO;
+    id flag = route[@"is_builtin"];
+    if (flag != nil) return [flag boolValue];
+    NSString *rid = route[@"id"];
+    if ([rid isKindOfClass:[NSString class]] && [rid hasPrefix:@"__builtin_"]) return YES;
+    return NO;
+}
+
+static void rolSeedDefaultClassRoutesIfNeeded(NSMutableArray<NSDictionary *> *routes);
+
 static void rolMigrateSavedRoutesClassToDK(NSMutableArray<NSDictionary *> *routes) {
     static BOOL s_didMigrateRoutesClassToDK = NO;
-    if (s_didMigrateRoutesClassToDK) return;
-    if (![routes isKindOfClass:[NSMutableArray class]] || routes.count == 0) return;
+    if (![routes isKindOfClass:[NSMutableArray class]]) return;
     ROLSettings *cfgLock = [ROLSettings shared];
     @synchronized(cfgLock) {
-        if (s_didMigrateRoutesClassToDK) return;
-        s_didMigrateRoutesClassToDK = YES;
-        bool changed = false;
-        for (NSUInteger i = 0; i < routes.count; i++) {
-            NSDictionary *r = routes[i];
-            if (![r isKindOfClass:[NSDictionary class]]) continue;
-            NSString *cls = r[@"class"];
-            if (![cls isKindOfClass:[NSString class]] || cls.length == 0) {
-                NSMutableDictionary *mut = [r mutableCopy];
-                mut[@"class"] = @"DK";
-                routes[i] = [mut copy];
-                changed = true;
+        if (!s_didMigrateRoutesClassToDK) {
+            s_didMigrateRoutesClassToDK = YES;
+            bool changed = false;
+            for (NSUInteger i = 0; i < routes.count; i++) {
+                NSDictionary *r = routes[i];
+                if (![r isKindOfClass:[NSDictionary class]]) continue;
+                NSString *cls = r[@"class"];
+                bool needCls = (![cls isKindOfClass:[NSString class]] || cls.length == 0);
+                bool needFlag = (r[@"is_builtin"] == nil);
+                if (needCls || needFlag) {
+                    NSMutableDictionary *mut = [r mutableCopy];
+                    if (needCls) mut[@"class"] = @"DK";
+                    if (needFlag) mut[@"is_builtin"] = @(rolIsBuiltinAutoRoute(r));
+                    routes[i] = [mut copy];
+                    changed = true;
+                }
+            }
+            if (changed) {
+                savePersistentCustomRoutes(routes);
+                ROL_Log(@"[ROLAuto Route] 🎭 Đã tự động chuyển các lộ trình hiện có sang class DK & gắn nhãn [Thủ công]!");
             }
         }
-        if (changed) {
-            savePersistentCustomRoutes(routes);
-            ROL_Log(@"[ROLAuto Route] 🎭 Đã tự động chuyển các lộ trình hiện có sang class DK!");
-        }
     }
+    rolSeedDefaultClassRoutesIfNeeded(routes);
 }
 
 typedef struct {
@@ -252,7 +267,39 @@ static void rolResolveBestWarpForWaypoints(int mapId,
     if (outMinDist) *outMinDist = (bestDist < 1e8f) ? bestDist : 0.0f;
 }
 
-// Tìm lộ trình đã lưu khớp với Class + Level hiện tại của nhân vật (ưu tiên khoảng level hẹp nhất nếu giao nhau)
+// Kiểm tra xem (classCode, minLv..maxLv) có bị trùng khoảng level với bất kỳ lộ trình nào khác cùng Class không
+static NSDictionary *rolFindConflictingSavedRoute(ROLSettings *cfg,
+                                                  NSString *classCode,
+                                                  int minLv,
+                                                  int maxLv,
+                                                  NSString *excludeRouteId) {
+    if (!cfg || classCode.length == 0) return nil;
+    if (maxLv < minLv) { int tmp = minLv; minLv = maxLv; maxLv = tmp; }
+    NSString *normCls = [classCode uppercaseString];
+    NSArray<NSDictionary *> *routesSnap = nil;
+    @synchronized(cfg) {
+        routesSnap = [cfg.customSavedRoutes copy];
+    }
+    for (NSDictionary *r in routesSnap) {
+        if (![r isKindOfClass:[NSDictionary class]]) continue;
+        NSString *rId = r[@"id"];
+        if (excludeRouteId.length > 0 && [rId isKindOfClass:[NSString class]] && [rId isEqualToString:excludeRouteId]) {
+            continue;
+        }
+        if (![rolRouteClassCodeFromDict(r) isEqualToString:normCls]) continue;
+        if (r[@"min_level"] == nil || r[@"max_level"] == nil) continue;
+        int oMin = [r[@"min_level"] intValue];
+        int oMax = [r[@"max_level"] intValue];
+        if (oMax < oMin) { int tmp = oMin; oMin = oMax; oMax = tmp; }
+        if (!(maxLv < oMin || minLv > oMax)) {
+            return r;
+        }
+    }
+    return nil;
+}
+
+// Tìm lộ trình đã lưu khớp với Class + Level hiện tại của nhân vật
+// Ưu tiên tuyệt đối: [Thủ công] > [Auto], sau đó đến khoảng level hẹp nhất để không bao giờ nhập nhằng!
 static NSDictionary *rolFindMatchingSavedRouteForLevel(ROLSettings *cfg, int level) {
     if (!cfg || level < 0) return nil;
     NSArray<NSDictionary *> *routesSnap = nil;
@@ -263,6 +310,7 @@ static NSDictionary *rolFindMatchingSavedRouteForLevel(ROLSettings *cfg, int lev
     NSString *heroCls = rolDetectHeroClassCode(cfg);
     if (heroCls.length == 0) return nil; // Chờ nhận diện đúng Class của nhân vật để không chọn nhầm route của class khác!
     NSDictionary *bestRoute = nil;
+    BOOL bestIsManual = NO;
     int bestSpan = 999999;
     for (NSDictionary *r in routesSnap) {
         if (![r isKindOfClass:[NSDictionary class]]) continue;
@@ -275,9 +323,15 @@ static NSDictionary *rolFindMatchingSavedRouteForLevel(ROLSettings *cfg, int lev
         int maxLv = [r[@"max_level"] intValue];
         if (maxLv < minLv) { int tmp = minLv; minLv = maxLv; maxLv = tmp; }
         if (level >= minLv && level <= maxLv) {
+            BOOL isManual = !rolIsBuiltinAutoRoute(r);
             int span = maxLv - minLv;
-            if (!bestRoute || span < bestSpan) {
+            bool better = false;
+            if (!bestRoute) better = true;
+            else if (isManual && !bestIsManual) better = true;
+            else if (isManual == bestIsManual && span < bestSpan) better = true;
+            if (better) {
                 bestRoute = r;
+                bestIsManual = isManual;
                 bestSpan = span;
             }
         }
@@ -285,11 +339,12 @@ static NSDictionary *rolFindMatchingSavedRouteForLevel(ROLSettings *cfg, int lev
     return bestRoute;
 }
 
-// Format tên hiển thị ngắn gọn cho 1 lộ trình
+// Format tên hiển thị ngắn gọn cho 1 lộ trình (gắn nhãn rõ ràng [Auto] hoặc [Thủ công])
 static NSString *rolFormatSavedRouteDisplayTitle(NSDictionary *r) {
     if (![r isKindOfClass:[NSDictionary class]]) return @"Lộ trình";
     int mapId = rolRouteMapIdFromDict(r);
     NSString *rCls = rolRouteClassCodeFromDict(r);
+    NSString *modeTag = rolIsBuiltinAutoRoute(r) ? @"Auto" : @"Thủ công";
     NSArray *wps = r[@"waypoints"];
     NSUInteger cnt = [wps isKindOfClass:[NSArray class]] ? wps.count : 0;
     NSString *gateName = nil;
@@ -299,11 +354,11 @@ static NSString *rolFormatSavedRouteDisplayTitle(NSDictionary *r) {
         ? [NSString stringWithFormat:@"%@→%@", baseMap, gateName]
         : baseMap;
     if (r[@"min_level"] != nil && r[@"max_level"] != nil) {
-        return [NSString stringWithFormat:@"[%@] Lv %d–%d | %@ (%luđ)",
-                rCls, [r[@"min_level"] intValue], [r[@"max_level"] intValue], mapDisp, (unsigned long)cnt];
+        return [NSString stringWithFormat:@"[%@][%@] Lv %d–%d | %@ (%luđ)",
+                rCls, modeTag, [r[@"min_level"] intValue], [r[@"max_level"] intValue], mapDisp, (unsigned long)cnt];
     }
     NSString *name = r[@"name"] ?: mapDisp;
-    return [NSString stringWithFormat:@"[%@] %@ [%@] (%luđ)", rCls, name, mapDisp, (unsigned long)cnt];
+    return [NSString stringWithFormat:@"[%@][%@] %@ [%@] (%luđ)", rCls, modeTag, name, mapDisp, (unsigned long)cnt];
 }
 
 // Áp dụng lộ trình đã lưu cho nhân vật (tự chọn cổng warp gần nhất + điểm ghim gần nhất + chạy luôn nếu bot đang bật)
@@ -494,10 +549,161 @@ static NSDictionary *rolBuildDefaultClassRouteForLevel(ROLSettings *cfg, int lev
         @"id": [NSString stringWithFormat:@"__builtin_%@_%@", heroCls, tierTag],
         @"name": [NSString stringWithFormat:@"Chuẩn %@ (%@)", heroCls, mapName],
         @"class": heroCls,
+        @"is_builtin": @YES,
         @"map_id": @(mapId),
         @"map_name": mapName,
         @"waypoints": wps
     };
+}
+
+// Nạp sẵn toàn bộ lộ trình chuẩn Lv 1–400 cho cả 6 Class (DK, DW, ELF, MG, DL, SUM) vào danh sách hiển thị ở tab Lộ trình & Tuần tra!
+// - Mỗi lộ trình chuẩn gắn nhãn is_builtin=@YES ([Auto]), tách biệt hoàn toàn với lộ trình người dùng tự vẽ ([Thủ công]).
+// - Tự động cắt/bỏ qua mọi khoảng level đã có lộ trình [Thủ công] của người dùng để ĐẢM BẢO 0% TRÙNG ĐIỀU KIỆN!
+static void rolSeedDefaultClassRoutesIfNeeded(NSMutableArray<NSDictionary *> *routes) {
+    static BOOL s_didSeedMemoryCheck = NO;
+    if (s_didSeedMemoryCheck) return;
+    if (![routes isKindOfClass:[NSMutableArray class]]) return;
+    ROLSettings *cfgLock = [ROLSettings shared];
+    @synchronized(cfgLock) {
+        if (s_didSeedMemoryCheck) return;
+        s_didSeedMemoryCheck = YES;
+
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        static const TileCoord kElbSeedDense[] = {
+            {52, 165}, {62, 155}, {65, 140}, {76, 148}, {72, 168}, {58, 178},
+            {44, 156}, {50, 138}, {70, 126}, {86, 136}, {94, 118}, {108, 92}
+        };
+
+        struct BuiltinBandSpec {
+            int minLv;
+            int maxLv;
+            int mapId;
+            const char *mapName;
+            const char *tag;
+            int presetIdx;
+            int sliceStart;
+            int sliceCount;
+        };
+
+        bool anyAdded = false;
+        for (int ci = 0; ci < kRolRouteClassOptionCount; ci++) {
+            NSString *clsCode = [NSString stringWithUTF8String:kRolRouteClassOptions[ci].code];
+            NSString *seedKey = [NSString stringWithFormat:@"ROL_SeededBuiltinRoutesV1_%@", clsCode];
+            if ([defaults boolForKey:seedKey]) continue;
+
+            // Đánh dấu các mốc level đã được bao phủ bởi lộ trình sẵn có (thủ công) của class này -> tuyệt đối không tạo chồng lấn!
+            bool occupied[401];
+            memset(occupied, 0, sizeof(occupied));
+            for (NSDictionary *ex in routes) {
+                if (![ex isKindOfClass:[NSDictionary class]]) continue;
+                if (![rolRouteClassCodeFromDict(ex) isEqualToString:clsCode]) continue;
+                if (ex[@"min_level"] == nil || ex[@"max_level"] == nil) continue;
+                int eMin = MAX(0, MIN(400, [ex[@"min_level"] intValue]));
+                int eMax = MAX(0, MIN(400, [ex[@"max_level"] intValue]));
+                if (eMax < eMin) { int t = eMin; eMin = eMax; eMax = t; }
+                for (int lv = eMin; lv <= eMax; lv++) occupied[lv] = true;
+            }
+
+            BOOL isElf = [clsCode isEqualToString:@"ELF"];
+            BOOL isSum = [clsCode isEqualToString:@"SUM"];
+            BOOL isRanged = (isElf || [clsCode isEqualToString:@"DW"] || isSum);
+
+            BuiltinBandSpec bands[12] = {
+                {   1,  14, isElf ? 3 : (isSum ? 51 : 0),
+                    isElf ? "Noria" : (isSum ? "Elbeland 1" : "Lorencia"),
+                    isElf ? "nor_inner" : (isSum ? "elb_inner" : "lor_inner"),
+                    isElf ? 0 : (isSum ? -1 : 1), 0, isElf ? 12 : (isSum ? 6 : 10) },
+                {  15,  26, isElf ? 3 : (isSum ? 51 : 0),
+                    isElf ? "Noria" : (isSum ? "Elbeland 1" : "Lorencia"),
+                    isElf ? "nor_outer" : (isSum ? "elb_outer" : "lor_outer"),
+                    isElf ? 0 : (isSum ? -1 : 1), 0, isSum ? 12 : 0 },
+                {  27,  39,  2, "Devias 1", "d1",   14, 0, 0 },
+                {  40,  54,  2, "Devias 2", "d2",   15, 0, 0 },
+                {  55,  89,  2, isRanged ? "Devias 4" : "Devias 3", isRanged ? "d4" : "d3", isRanged ? 3 : 2, 0, 0 },
+                {  90, 109,  2, "Devias 3", "d34",  16, 0, 0 },
+                { 110, 149,  7, "Atlans 1", "atl1",  4, 0, 0 },
+                { 150, 179,  7, "Atlans 2", "atl2",  7, 0, 0 },
+                { 180, 219,  7, "Atlans 3", "atl3",  9, 0, 0 },
+                { 220, 269,  8, "Tarkan 1", "tk1",  10, 0, 0 },
+                { 270, 309, 33, "Aida",     "aida", 12, 0, 0 },
+                { 310, 400, 10, "Icarus",   "ica",  13, 0, 0 },
+            };
+
+            for (int bi = 0; bi < 12; bi++) {
+                const BuiltinBandSpec &b = bands[bi];
+                // Tạo danh sách waypoints chuẩn cho band này
+                NSMutableArray *wps = [NSMutableArray array];
+                if (b.presetIdx == -1 && b.mapId == 51) {
+                    int cnt = (b.sliceCount > 0) ? MIN(12, b.sliceCount) : 12;
+                    for (int k = 0; k < cnt; k++) {
+                        [wps addObject:@{ @"x": @(kElbSeedDense[k].x), @"y": @(kElbSeedDense[k].y) }];
+                    }
+                } else if (b.presetIdx >= 0 && b.presetIdx < g_levelPatrolPresetCount) {
+                    const ROLLevelPatrolPreset &pr = g_levelPatrolPresets[b.presetIdx];
+                    int endIdx = (b.sliceCount > 0) ? MIN(pr.pointCount, b.sliceStart + b.sliceCount) : pr.pointCount;
+                    for (int k = b.sliceStart; k < endIdx; k++) {
+                        [wps addObject:@{ @"x": @(pr.points[k].x), @"y": @(pr.points[k].y) }];
+                    }
+                }
+                if (wps.count == 0) continue;
+
+                // Tách các đoạn con chưa bị chiếm trong [b.minLv, b.maxLv] để không bao giờ trùng với lộ trình thủ công!
+                int lv = b.minLv;
+                int segIdx = 0;
+                while (lv <= b.maxLv) {
+                    while (lv <= b.maxLv && occupied[lv]) lv++;
+                    if (lv > b.maxLv) break;
+                    int segStart = lv;
+                    while (lv <= b.maxLv && !occupied[lv]) {
+                        occupied[lv] = true;
+                        lv++;
+                    }
+                    int segEnd = lv - 1;
+                    NSString *mapName = [NSString stringWithUTF8String:b.mapName];
+                    NSString *gateName = nil;
+                    TileCoord bestStart = { 128, 128 };
+                    rolResolveBestWarpForWaypoints(b.mapId, wps, NULL, &gateName, NULL, NULL, &bestStart, NULL);
+                    NSString *rId = (segIdx == 0)
+                        ? [NSString stringWithFormat:@"__builtin_%@_%s", clsCode, b.tag]
+                        : [NSString stringWithFormat:@"__builtin_%@_%s_%d", clsCode, b.tag, segIdx];
+                    segIdx++;
+                    NSDictionary *rDict = @{
+                        @"id": rId,
+                        @"class": clsCode,
+                        @"is_builtin": @YES,
+                        @"name": [NSString stringWithFormat:@"[%@][Auto] Lv %d-%d | %@", clsCode, segStart, segEnd, mapName],
+                        @"min_level": @(segStart),
+                        @"max_level": @(segEnd),
+                        @"map_id": @(b.mapId),
+                        @"map_name": gateName ?: mapName,
+                        @"destination": @{ @"x": @(bestStart.x), @"y": @(bestStart.y) },
+                        @"waypoints": [wps copy]
+                    };
+                    [routes addObject:rDict];
+                    anyAdded = true;
+                }
+            }
+            [defaults setBool:YES forKey:seedKey];
+        }
+
+        if (anyAdded) {
+            [routes sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                NSString *ca = rolRouteClassCodeFromDict(a);
+                NSString *cb = rolRouteClassCodeFromDict(b);
+                NSComparisonResult cr = [ca compare:cb];
+                if (cr != NSOrderedSame) return cr;
+                int la = a[@"min_level"] ? [a[@"min_level"] intValue] : 9999;
+                int lb = b[@"min_level"] ? [b[@"min_level"] intValue] : 9999;
+                if (la != lb) return (la < lb) ? NSOrderedAscending : NSOrderedDescending;
+                int ma = a[@"max_level"] ? [a[@"max_level"] intValue] : 9999;
+                int mb = b[@"max_level"] ? [b[@"max_level"] intValue] : 9999;
+                return (ma < mb) ? NSOrderedAscending : ((ma > mb) ? NSOrderedDescending : NSOrderedSame);
+            }];
+            [defaults synchronize];
+            savePersistentCustomRoutes(routes);
+            ROL_Log(@"[ROLAuto Route] 🗺️ Đã nạp sẵn lộ trình chuẩn [Auto] Lv 1–400 cho 6 Class (DK/DW/ELF/MG/DL/SUM), không trùng với lộ trình [Thủ công]!");
+        }
+    }
 }
 
 // Đảm bảo nhân vật luôn được gán đúng lộ trình (Auto khớp Class+Level hoặc Manual đang chọn ở tab Điều khiển), đặc biệt sau khi về Lorencia/Noria mua HP/MP!

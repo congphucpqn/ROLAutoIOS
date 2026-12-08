@@ -26622,8 +26622,11 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
             cfg.isRecordingRoute = NO;
             if (cfg.recordedBreadcrumbs.count >= 2) {
                 NSString *rId = [NSString stringWithFormat:@"route_%ld", (long)[[NSDate date] timeIntervalSince1970]];
+                NSString *recCls = rolDetectHeroClassCode(cfg) ?: @"DK";
                 NSDictionary *routeDict = @{
                     @"id": rId,
+                    @"class": recCls,
+                    @"is_builtin": @NO,
                     @"name": rName,
                     @"map": @(g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : 0),
                     @"map_name": cfg.currentMapName ?: @"",
@@ -26916,6 +26919,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 
 - (void)editorSaveRouteTapped {
     ROLSettings *cfg = [ROLSettings shared];
+    rolMigrateSavedRoutesClassToDK(cfg.customSavedRoutes);
     if (_editorClassCode.length == 0) {
         self.statusLabel.text = @"⚠️ Bắt buộc chọn Class trước khi lưu lộ trình!";
         [self editorClassDropdownTapped];
@@ -26926,7 +26930,43 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         return;
     }
     int minLv = _editorMinLevel;
-    int maxLv = MAX(_editorMinLevel, _editorMaxLevel);
+    int maxLv = _editorMaxLevel;
+    if (maxLv < minLv) {
+        NSString *msg = [NSString stringWithFormat:@"Khoảng level không hợp lệ: Từ Lv %d > Đến Lv %d.\nVui lòng sửa lại sao cho Từ Lv ≤ Đến Lv rồi bấm Lưu!", minLv, maxLv];
+        self.statusLabel.text = [NSString stringWithFormat:@"⚠️ Lỗi level: Từ Lv %d > Đến Lv %d!", minLv, maxLv];
+        UIViewController *topVC = [UIApplication sharedApplication].keyWindow.rootViewController;
+        while (topVC.presentedViewController) topVC = topVC.presentedViewController;
+        if (topVC) {
+            UIAlertController *err = [UIAlertController alertControllerWithTitle:@"⚠️ KHOẢNG LEVEL KHÔNG HỢP LỆ"
+                                                                         message:msg
+                                                                  preferredStyle:UIAlertControllerStyleAlert];
+            [err addAction:[UIAlertAction actionWithTitle:@"Đã hiểu, sửa lại" style:UIAlertActionStyleDefault handler:nil]];
+            [topVC presentViewController:err animated:YES completion:nil];
+        }
+        return;
+    }
+
+    // Kiểm tra chặt chẽ trùng Class + trùng khoảng Level với BẤT KỲ lộ trình nào đang có (cả [Auto] lẫn [Thủ công])!
+    NSDictionary *conflict = rolFindConflictingSavedRoute(cfg, _editorClassCode, minLv, maxLv, _editingRouteId);
+    if (conflict) {
+        NSString *conflictDesc = rolFormatSavedRouteDisplayTitle(conflict);
+        NSString *msg = [NSString stringWithFormat:
+                         @"Lộ trình mới [%@] Lv %d–%d bị TRÙNG khoảng level với lộ trình đang có:\n\n• %@\n\nĐể tool không bị chọn nhầm giữa 2 lộ trình trùng điều kiện, vui lòng sửa lại [Từ Lv – Đến Lv] (hoặc xóa/sửa lộ trình bị trùng trước) rồi bấm Lưu lại!",
+                         _editorClassCode, minLv, maxLv, conflictDesc];
+        self.statusLabel.text = [NSString stringWithFormat:@"⛔ Trùng Lv %d–%d của [%@] với %@", minLv, maxLv, _editorClassCode, conflictDesc];
+        ROL_Log(@"[ROLAuto Route] ⛔ Chặn lưu lộ trình trùng điều kiện: [%@] Lv %d-%d trùng với %@", _editorClassCode, minLv, maxLv, conflictDesc);
+        UIViewController *topVC = [UIApplication sharedApplication].keyWindow.rootViewController;
+        while (topVC.presentedViewController) topVC = topVC.presentedViewController;
+        if (topVC) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"⛔ TRÙNG CLASS & LEVEL"
+                                                                           message:msg
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"Sửa lại Level" style:UIAlertActionStyleDefault handler:nil]];
+            [topVC presentViewController:alert animated:YES completion:nil];
+        }
+        return;
+    }
+
     int mapId = (_editorMapId == 30) ? 51 : _editorMapId;
     NSString *gateName = nil;
     TileCoord bestStart = { 128, 128 };
@@ -26935,11 +26975,12 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     NSString *rId = (_editingRouteId.length > 0)
         ? _editingRouteId
         : [NSString stringWithFormat:@"route_%ld_%u", (long)[[NSDate date] timeIntervalSince1970], arc4random_uniform(10000)];
-    NSString *rName = [NSString stringWithFormat:@"[%@] Lv %d-%d | %@ (%luđ)", _editorClassCode, minLv, maxLv, baseMap, (unsigned long)_editorPins.count];
+    NSString *rName = [NSString stringWithFormat:@"[%@][Thủ công] Lv %d-%d | %@ (%luđ)", _editorClassCode, minLv, maxLv, baseMap, (unsigned long)_editorPins.count];
 
     NSDictionary *routeDict = @{
         @"id": rId,
         @"class": _editorClassCode,
+        @"is_builtin": @NO,
         @"name": rName,
         @"min_level": @(minLv),
         @"max_level": @(maxLv),
@@ -26962,8 +27003,12 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         } else {
             [cfg.customSavedRoutes addObject:routeDict];
         }
-        // Sắp xếp danh sách lộ trình theo min_level tăng dần
+        // Sắp xếp danh sách lộ trình theo Class -> min_level tăng dần
         [cfg.customSavedRoutes sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            NSString *ca = rolRouteClassCodeFromDict(a);
+            NSString *cb = rolRouteClassCodeFromDict(b);
+            NSComparisonResult cr = [ca compare:cb];
+            if (cr != NSOrderedSame) return cr;
             int la = a[@"min_level"] ? [a[@"min_level"] intValue] : 9999;
             int lb = b[@"min_level"] ? [b[@"min_level"] intValue] : 9999;
             if (la != lb) return (la < lb) ? NSOrderedAscending : NSOrderedDescending;
@@ -26999,7 +27044,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         pickClsLbl.textAlignment = NSTextAlignmentCenter;
         pickClsLbl.font = [UIFont boldSystemFontOfSize:9.0];
         pickClsLbl.textColor = [UIColor colorWithRed:0.75 green:0.30 blue:0.08 alpha:1.0];
-        pickClsLbl.text = @"🎭 Vui lòng chọn Class (DK, DW, ELF, MG, DL, SUM) ở nút [🎭 Chọn Class ▾] phía trên\nđể hiển thị và cấu hình danh sách lộ trình tương ứng!\n(Các lộ trình cũ đã được tự động chuyển vào class DK)";
+        pickClsLbl.text = @"🎭 Vui lòng chọn Class (DK, DW, ELF, MG, DL, SUM) ở nút [🎭 Chọn Class ▾] phía trên\nđể xem toàn bộ lộ trình [Auto] có sẵn & tạo/sửa lộ trình [Thủ công] của Class đó!\n(Các lộ trình bạn vẽ trước đây được gắn nhãn [Thủ công] trong class DK)";
         [_savedRoutesListScroll addSubview:pickClsLbl];
         _savedRoutesListScroll.contentSize = CGSizeMake(listW, 95);
         return;
@@ -27030,16 +27075,21 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         NSInteger realIdx = [filteredIndices[k] integerValue];
         NSDictionary *r = cfg.customSavedRoutes[realIdx];
         BOOL isActive = [r[@"id"] isEqualToString:cfg.activeSavedRouteId];
+        BOOL isBuiltin = rolIsBuiltinAutoRoute(r);
 
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(2, y, listW - 4, rowH - 2)];
         row.backgroundColor = isActive
             ? [UIColor colorWithRed:0.90 green:0.98 blue:0.92 alpha:1.0]
-            : [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:1.0];
+            : (isBuiltin
+               ? [UIColor colorWithRed:0.94 green:0.96 blue:0.99 alpha:1.0]
+               : [UIColor colorWithRed:0.99 green:0.96 blue:0.90 alpha:1.0]);
         row.layer.cornerRadius = 4.0;
         row.layer.borderWidth = 1.0;
         row.layer.borderColor = isActive
             ? [UIColor colorWithRed:0.20 green:0.72 blue:0.38 alpha:1.0].CGColor
-            : [UIColor colorWithRed:0.86 green:0.89 blue:0.93 alpha:1.0].CGColor;
+            : (isBuiltin
+               ? [UIColor colorWithRed:0.78 green:0.84 blue:0.94 alpha:1.0].CGColor
+               : [UIColor colorWithRed:0.92 green:0.76 blue:0.46 alpha:1.0].CGColor);
         [_savedRoutesListScroll addSubview:row];
 
         // Tab Lộ trình & Tuần tra chỉ dùng để TẠO / SỬA / XÓA lộ trình theo Class; việc chọn chạy Auto/Thủ công quyết định tại tab Điều khiển!
@@ -27047,8 +27097,12 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         CGFloat lblW = row.bounds.size.width - btnEditW - btnDelW - 16.0;
 
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(6, 2, lblW, rowH - 6)];
-        lbl.font = [UIFont boldSystemFontOfSize:8.0];
-        lbl.textColor = isActive ? [UIColor colorWithRed:0.06 green:0.45 blue:0.20 alpha:1.0] : [UIColor colorWithRed:0.15 green:0.20 blue:0.30 alpha:1.0];
+        lbl.font = [UIFont boldSystemFontOfSize:7.8];
+        lbl.textColor = isActive
+            ? [UIColor colorWithRed:0.06 green:0.45 blue:0.20 alpha:1.0]
+            : (isBuiltin
+               ? [UIColor colorWithRed:0.15 green:0.28 blue:0.48 alpha:1.0]
+               : [UIColor colorWithRed:0.55 green:0.30 blue:0.04 alpha:1.0]);
         lbl.text = [NSString stringWithFormat:@"%ld. %@%@", (long)(k + 1), isActive ? @"✅ " : @"", rolFormatSavedRouteDisplayTitle(r)];
         [row addSubview:lbl];
 
