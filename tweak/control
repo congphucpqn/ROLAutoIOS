@@ -1,7 +1,7 @@
 Package: com.blue.rolautoplay
 Name: ROLAutoIOS Test
 Depends: mobilesubstrate (>= 0.9.5000) | ellekit
-Version: 1.2.9~muhelper9
+Version: 1.2.9~muhelper10
 Architecture: iphoneos-arm64
 Description: All-in-One Realm of Legends AutoPlay Tweak, Companion Proxy App & Watchdog Daemons (Rootless iOS 15+)
 Maintainer: congphucpqn
