@@ -10,6 +10,64 @@
 // ==============================================================================
 
 typedef struct {
+    const char *code;
+    const char *label;
+} ROLRouteClassOption;
+
+static const ROLRouteClassOption kRolRouteClassOptions[] = {
+    { "DK",  "DK (Dark Knight / Blade Knight)" },
+    { "DW",  "DW (Dark Wizard / Soul Master)" },
+    { "ELF", "ELF (Fairy Elf / Muse Elf)" },
+    { "MG",  "MG (Magic Gladiator)" },
+    { "DL",  "DL (Dark Lord)" },
+    { "SUM", "SUM (Summoner)" },
+};
+static const int kRolRouteClassOptionCount = (int)(sizeof(kRolRouteClassOptions) / sizeof(kRolRouteClassOptions[0]));
+
+static inline NSString *rolDetectHeroClassCode(ROLSettings *cfg) {
+    NSString *cls = (s_lastKnownHeroClass.length > 0) ? s_lastKnownHeroClass : (cfg ? cfg.characterClass : nil);
+    NSString *low = cls ? [cls lowercaseString] : @"";
+    if ([low containsString:@"knight"] || [low containsString:@"chiến binh"] || [low containsString:@"blade"] || [low isEqualToString:@"dk"]) return @"DK";
+    if ([low containsString:@"wizard"] || [low containsString:@"soul"] || [low containsString:@"phù thủy"] || [low isEqualToString:@"dw"]) return @"DW";
+    if ([low containsString:@"elf"] || [low containsString:@"tiên nữ"] || [low containsString:@"muse"]) return @"ELF";
+    if ([low containsString:@"gladiator"] || [low containsString:@"đấu sĩ"] || [low isEqualToString:@"mg"]) return @"MG";
+    if ([low containsString:@"lord"] || [low containsString:@"chúa tể"] || [low isEqualToString:@"dl"]) return @"DL";
+    if ([low containsString:@"summon"] || [low containsString:@"thuật sĩ"] || [low isEqualToString:@"sum"]) return @"SUM";
+    if (cfg && isHeroDarkKnightClass(cfg)) return @"DK";
+    if (cfg && isHeroElfClass(cfg)) return @"ELF";
+    return nil;
+}
+
+static inline NSString *rolRouteClassCodeFromDict(NSDictionary *route) {
+    if (![route isKindOfClass:[NSDictionary class]]) return @"DK";
+    NSString *c = route[@"class"];
+    if ([c isKindOfClass:[NSString class]] && c.length > 0) {
+        return [c uppercaseString];
+    }
+    return @"DK"; // Chuyển mặc định các lộ trình cũ sang class DK
+}
+
+static void rolMigrateSavedRoutesClassToDK(NSMutableArray<NSDictionary *> *routes) {
+    if (![routes isKindOfClass:[NSMutableArray class]] || routes.count == 0) return;
+    bool changed = false;
+    for (NSUInteger i = 0; i < routes.count; i++) {
+        NSDictionary *r = routes[i];
+        if (![r isKindOfClass:[NSDictionary class]]) continue;
+        NSString *cls = r[@"class"];
+        if (![cls isKindOfClass:[NSString class]] || cls.length == 0) {
+            NSMutableDictionary *mut = [r mutableCopy];
+            mut[@"class"] = @"DK";
+            routes[i] = [mut copy];
+            changed = true;
+        }
+    }
+    if (changed) {
+        savePersistentCustomRoutes(routes);
+        ROL_Log(@"[ROLAuto Route] 🎭 Đã tự động chuyển các lộ trình hiện có sang class DK!");
+    }
+}
+
+typedef struct {
     int mapId;
     const char *name;
     const char *shortName;
@@ -187,9 +245,10 @@ static void rolResolveBestWarpForWaypoints(int mapId,
     if (outMinDist) *outMinDist = (bestDist < 1e8f) ? bestDist : 0.0f;
 }
 
-// Tìm lộ trình đã lưu khớp với level hiện tại của nhân vật (ưu tiên khoảng level hẹp nhất nếu giao nhau)
+// Tìm lộ trình đã lưu khớp với Class + Level hiện tại của nhân vật (ưu tiên khoảng level hẹp nhất nếu giao nhau)
 static NSDictionary *rolFindMatchingSavedRouteForLevel(ROLSettings *cfg, int level) {
     if (!cfg || level < 0 || cfg.customSavedRoutes.count == 0) return nil;
+    NSString *heroCls = rolDetectHeroClassCode(cfg);
     NSDictionary *bestRoute = nil;
     int bestSpan = 999999;
     for (NSDictionary *r in cfg.customSavedRoutes) {
@@ -197,6 +256,10 @@ static NSDictionary *rolFindMatchingSavedRouteForLevel(ROLSettings *cfg, int lev
         NSArray *wps = r[@"waypoints"];
         if (![wps isKindOfClass:[NSArray class]] || wps.count == 0) continue;
         if (r[@"min_level"] == nil || r[@"max_level"] == nil) continue;
+        if (heroCls.length > 0) {
+            NSString *rCls = rolRouteClassCodeFromDict(r);
+            if (![rCls isEqualToString:heroCls]) continue;
+        }
         int minLv = [r[@"min_level"] intValue];
         int maxLv = [r[@"max_level"] intValue];
         if (maxLv < minLv) { int tmp = minLv; minLv = maxLv; maxLv = tmp; }
@@ -215,6 +278,7 @@ static NSDictionary *rolFindMatchingSavedRouteForLevel(ROLSettings *cfg, int lev
 static NSString *rolFormatSavedRouteDisplayTitle(NSDictionary *r) {
     if (![r isKindOfClass:[NSDictionary class]]) return @"Lộ trình";
     int mapId = rolRouteMapIdFromDict(r);
+    NSString *rCls = rolRouteClassCodeFromDict(r);
     NSArray *wps = r[@"waypoints"];
     NSUInteger cnt = [wps isKindOfClass:[NSArray class]] ? wps.count : 0;
     NSString *gateName = nil;
@@ -224,11 +288,11 @@ static NSString *rolFormatSavedRouteDisplayTitle(NSDictionary *r) {
         ? [NSString stringWithFormat:@"%@→%@", baseMap, gateName]
         : baseMap;
     if (r[@"min_level"] != nil && r[@"max_level"] != nil) {
-        return [NSString stringWithFormat:@"Lv %d–%d | %@ (%luđ)",
-                [r[@"min_level"] intValue], [r[@"max_level"] intValue], mapDisp, (unsigned long)cnt];
+        return [NSString stringWithFormat:@"[%@] Lv %d–%d | %@ (%luđ)",
+                rCls, [r[@"min_level"] intValue], [r[@"max_level"] intValue], mapDisp, (unsigned long)cnt];
     }
     NSString *name = r[@"name"] ?: mapDisp;
-    return [NSString stringWithFormat:@"%@ [%@] (%luđ)", name, mapDisp, (unsigned long)cnt];
+    return [NSString stringWithFormat:@"[%@] %@ [%@] (%luđ)", rCls, name, mapDisp, (unsigned long)cnt];
 }
 
 // Áp dụng lộ trình đã lưu cho nhân vật (tự chọn cổng warp gần nhất + điểm ghim gần nhất + chạy luôn nếu bot đang bật)
@@ -322,6 +386,35 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
     ROL_Log(@"[ROLAuto Route] 🗺️ Đã kích hoạt lộ trình [%@] -> Warp ưu tiên: %@ (moveIdx=%d), điểm đầu #%d (%d,%d), tổng %lu điểm.",
             rolFormatSavedRouteDisplayTitle(route), cfg.targetMapName, bestMoveIdx,
             startIdx + 1, startCoord.x, startCoord.y, (unsigned long)parsedWps.count);
+    return YES;
+}
+
+// Đảm bảo nhân vật luôn được gán đúng lộ trình (Auto khớp Class+Level hoặc Manual đang chọn), đặc biệt sau khi về Lorencia/Noria mua HP/MP!
+static BOOL rolEnsureActiveRouteApplied(ROLSettings *cfg, BOOL triggerNavAndWarp) {
+    if (!cfg) return NO;
+    rolMigrateSavedRoutesClassToDK(cfg.customSavedRoutes);
+    NSDictionary *targetRoute = nil;
+    if (cfg.autoSelectRouteByLevel) {
+        if (cfg.heroLevel > 0) {
+            targetRoute = rolFindMatchingSavedRouteForLevel(cfg, (int)cfg.heroLevel);
+        }
+    } else if (cfg.activeSavedRouteId.length > 0) {
+        for (NSDictionary *r in cfg.customSavedRoutes) {
+            if ([r isKindOfClass:[NSDictionary class]] && [r[@"id"] isEqualToString:cfg.activeSavedRouteId]) {
+                targetRoute = r;
+                break;
+            }
+        }
+    }
+    if (!targetRoute) return NO;
+    int routeMapId = rolRouteMapIdFromDict(targetRoute);
+    int curTargetMapId = getMapIndexFromName(cfg.targetMapName);
+    if (curTargetMapId == 30) curTargetMapId = 51;
+    BOOL sameId = [cfg.activeSavedRouteId isEqualToString:(targetRoute[@"id"] ?: @"")];
+    BOOL needsApply = (!sameId || curTargetMapId != routeMapId || cfg.customPatrolWaypoints.count == 0);
+    if (needsApply) {
+        return rolApplySavedRoute(targetRoute, cfg, triggerNavAndWarp);
+    }
     return YES;
 }
 
@@ -675,7 +768,7 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     };
     if (reqM == 0) {
         struct { const char *lbl; int x; int y; } lorNpcs[] = {
-            { "Amy", 125, 86 }, { "Alex", 63, 131 }, { "Herald", 183, 137 }
+            { "Amy", 134, 131 }, { "Alex", 63, 131 }, { "Herald", 183, 137 }
         };
         for (int i = 0; i < 3; i++) {
             CGPoint pt = [self tileToViewPointX:lorNpcs[i].x y:lorNpcs[i].y];

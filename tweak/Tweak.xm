@@ -19313,7 +19313,7 @@ static int resolveCraftsmanNpcIndex(void *self) {
 }
 
 static int resolveLorenciaShopNpcIndex(void *self, int targetNpcId) {
-    if (targetNpcId == 253) return resolveNpcRuntimeIndex(self, 253, -1, (TileCoord){ 125, 86 }, 3, @"Amy", @"Potion", @"BuyLor");
+    if (targetNpcId == 253) return resolveNpcRuntimeIndex(self, 253, -1, (TileCoord){ 134, 131 }, 5, @"Amy", @"Potion", @"BuyLor");
     if (targetNpcId == 255) return resolveNpcRuntimeIndex(self, 255, -1, (TileCoord){ 121, 135 }, 3, @"Lumen", @"Barmaid", @"BuyLor");
     if (targetNpcId == 230) return resolveNpcRuntimeIndex(self, 230, -1, (TileCoord){ 63, 131 }, 3, @"Alex", nil, @"GearLor");
     if (targetNpcId == 251) return resolveNpcRuntimeIndex(self, 251, -1, (TileCoord){ 114, 141 }, 3, @"Hanzo", @"Blacksmith", @"GearLor");
@@ -20841,9 +20841,9 @@ static bool checkNeedsSupplies(void *self, ROLSettings *cfg) {
     if (!self || !cfg) return false;
     if (!cfg.buyMp && !cfg.buyHp && !cfg.buyArrows && !cfg.autoCleanJunk) return false;
     
-    // Antispam Cooldown: Không lặp lại lệnh tiếp tế trong 90s nếu vừa hoàn tất tiếp tế
+    // Antispam Cooldown: 25s sau lần tiếp tế trước (tránh lặp vô hạn nhưng vẫn về mua ngay khi thật sự hết HP/MP)
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (s_lastSupplyRestockTime > 0 && (now - s_lastSupplyRestockTime < 90.0)) {
+    if (s_lastSupplyRestockTime > 0 && (now - s_lastSupplyRestockTime < 25.0)) {
         return false;
     }
     
@@ -20921,16 +20921,11 @@ static bool checkNeedsSupplies(void *self, ROLSettings *cfg) {
     countBagGridFreeInfo(login, (int)cfg.heroLevel, &gridFreeCells, NULL, NULL, NULL);
     if (gridFreeCells >= 0 && gridFreeCells < emptyCount) emptyCount = gridFreeCells;
 
-    // TUÂN THỦ TUYỆT ĐỐI YÊU CẦU:
-    // - Đối với Farmer cầm cung (Lv < 220): 5 bình (3) HP/MP là vật tư mua KÈM thêm để sử dụng ngoài bãi.
-    //   KHÔNG bỏ bãi chạy về Noria chỉ vì hết 5 bình MP/HP khi vẫn còn cung tên (tránh cứ 2 phút warp về làng dù còn 39 hộp tên!).
-    //   Chỉ về Noria khi HẾT SẠCH CUNG TÊN (<= 0), túi đầy rác, hoặc lúc chết về làng (checkNeedsSuppliesInTown sẽ mua đầy lại 5x(3) HP/MP + max 20/30/40 hộp cung).
-    // - Đối với acc khác (cắm bãi tại chỗ / không dùng cung): về tiếp tế khi hết sạch HP/MP.
+    // Tôn trọng tuyệt đối lựa chọn tick mua HP / MP / Tên của người dùng:
+    // Bất cứ khi nào đã tick mua HP hoặc MP mà túi hết (<= 0) -> về mua ngay!
     bool usingBow = isHeroUsingBow(self);
-    bool isBowFarmerOnField = (isAutoSupplyFarmer(cfg) && usingBow && cfg.buyArrows);
-    bool isEarlyDkFarmerOnField = (isAutoSupplyFarmer(cfg) && isHeroDarkKnightClass(cfg) && cfg.heroLevel < 35);
-    BOOL needMp = (!isBowFarmerOnField && !isEarlyDkFarmerOnField && cfg.buyMp && mpCount <= 0);
-    BOOL needHp = (!isBowFarmerOnField && !isEarlyDkFarmerOnField && cfg.buyHp && hpCount <= 0);
+    BOOL needMp = (cfg.buyMp && mpCount <= 0);
+    BOOL needHp = (cfg.buyHp && hpCount <= 0);
     BOOL needArrows = (cfg.buyArrows && usingBow && arrowCount <= 0);
     // Guard chống đầy rương mất Ngọc/Đồ Exc 2x3/2x4 qua đêm:
     // Về dọn rác sớm khi chỉ còn <= 4 ô trống và có >= 2 món rác bán được (hoặc <= 1 ô trống và có rác)
@@ -21000,14 +20995,9 @@ static bool checkNeedsSuppliesInTown(void *self, ROLSettings *cfg) {
         if (!byteObj || (uintptr_t)byteObj < 0x100000000 || getItemTypeFromByteObj(byteObj) < 0) emptyCount++;
     }
     
-    // ĐANG Ở LÀNG: MUA ĐỦ TIẾP TẾ TRƯỚC KHI XUẤT PHÁT RA BÃI TRAIN
-    // Đặc biệt: DK Farmer cấp thấp (Lv < 35 tại Lorencia) KHÔNG rẽ đi mua máu/mana làm cạn sạch Zen mua kiếm/giáp & mất thời gian chạy qua cổng Nam!
-    int curGoldTown = MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
-    bool skipEarlyDkPotions = (isAutoSupplyFarmer(cfg) && isHeroDarkKnightClass(cfg) &&
-                               cfg.heroLevel > 0 && cfg.heroLevel < 35 &&
-                               (curMapInTown == 0 || curGoldTown < 35000));
-    BOOL needMp = (!skipEarlyDkPotions && cfg.buyMp && (mpCount <= 0 || mpCount < MAX(1, targetMp / 2)));
-    BOOL needHp = (!skipEarlyDkPotions && cfg.buyHp && (hpCount <= 0 || hpCount < MAX(1, targetHp / 2)));
+    // ĐANG Ở LÀNG: MUA ĐỦ TIẾP TẾ THEO ĐÚNG CÁC MỤC NGƯỜI DÙNG ĐÃ TICK CHỌN TRƯỚC KHI RA BÃI
+    BOOL needMp = (cfg.buyMp && (mpCount <= 0 || mpCount < MAX(1, targetMp / 2)));
+    BOOL needHp = (cfg.buyHp && (hpCount <= 0 || hpCount < MAX(1, targetHp / 2)));
     bool usingBow = isHeroUsingBow(self);
     BOOL needArrows = (cfg.buyArrows && usingBow && arrowCount <= 0);
     BOOL needCleanJunk = (cfg.autoCleanJunk && emptyCount <= 1);
@@ -21203,9 +21193,9 @@ static inline void getActiveSupplyNpcSpec(TileCoord *outCoord, TileCoord *outSta
             if (outLabel) *outLabel = @"Lumen (Lorencia)";
             if (outFallbackId) *outFallbackId = 255;
         } else {
-            npcC = (TileCoord){ 125, 86 };
-            baseStand = (TileCoord){ 125, 85 };
-            if (outLabel) *outLabel = @"Amy (Cổng Nam Lorencia)";
+            npcC = (TileCoord){ 134, 131 };
+            baseStand = (TileCoord){ 134, 130 };
+            if (outLabel) *outLabel = @"Potion Girl Amy (Lorencia 134,131)";
             if (outFallbackId) *outFallbackId = 253;
         }
     } else {
@@ -24293,12 +24283,14 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
 @property (nonatomic, strong) UIButton *btnSelectLevelPreset;
 @property (nonatomic, strong) UIButton *toggleRunBtnPatrol;
 
-// --- BỘ CẤU HÌNH LỘ TRÌNH THEO LEVEL & GHIM ĐIỂM TRÊN BẢN ĐỒ ---
+// --- BỘ CẤU HÌNH LỘ TRÌNH THEO CLASS & LEVEL + GHIM ĐIỂM TRÊN BẢN ĐỒ ---
 @property (nonatomic, copy) NSString *editingRouteId;
+@property (nonatomic, copy) NSString *editorClassCode; // Bắt buộc chọn Class (DK, DW, ELF, MG, DL, SUM) trước khi xem/tạo lộ trình
 @property (nonatomic, assign) int editorMinLevel;
 @property (nonatomic, assign) int editorMaxLevel;
 @property (nonatomic, assign) int editorMapId;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *editorPins;
+@property (nonatomic, strong) UIButton *btnEditorClassDropdown;
 @property (nonatomic, strong) UIButton *btnEditorMinLv;
 @property (nonatomic, strong) UIButton *btnEditorMaxLv;
 @property (nonatomic, strong) UIButton *btnEditorMapDropdown;
@@ -24437,6 +24429,7 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
 - (void)openPanelWithTab:(int)tabIndex;
 - (void)routeSelectModeChanged:(UISegmentedControl *)seg;
 - (void)supplyNpcModeChanged:(UISegmentedControl *)seg;
+- (void)editorClassDropdownTapped;
 - (void)editorMinLvTapped;
 - (void)editorMaxLvTapped;
 - (void)editorMapDropdownTapped;
@@ -25120,15 +25113,17 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         _viewTabMain.contentSize = CGSizeMake(w, maxTab1Y + 30);
         
         // ==============================================================================
-        // TAB 2: LỘ TRÌNH THEO LEVEL & GHIM ĐIỂM TRÊN BẢN ĐỒ (_viewTabPatrol)
+        // TAB 2: LỘ TRÌNH THEO CLASS & LEVEL + GHIM ĐIỂM TRÊN BẢN ĐỒ (_viewTabPatrol)
         // ==============================================================================
+        rolMigrateSavedRoutesClassToDK(cfg.customSavedRoutes);
         _editingRouteId = nil;
+        _editorClassCode = nil; // Bắt buộc chọn 1 Class trước rồi mới hiển thị danh sách lộ trình của Class đó!
         _editorMinLevel = 0;
         _editorMaxLevel = 10;
         _editorMapId = 0;
         _editorPins = [NSMutableArray array];
 
-        // 1. THẺ TẠO / SỬA LỘ TRÌNH THEO LEVEL + DROPDOWN MAP + MỞ MAP GHIM ĐIỂM
+        // 1. THẺ TẠO / SỬA LỘ TRÌNH THEO CLASS & LEVEL + DROPDOWN MAP + MỞ MAP GHIM ĐIỂM
         UIView *editorCard = [[UIView alloc] initWithFrame:CGRectMake(10, 2, w - 20, 76)];
         editorCard.backgroundColor = [UIColor whiteColor];
         editorCard.layer.cornerRadius = 6.0;
@@ -25139,42 +25134,55 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         _lblActiveRouteBanner = [[UILabel alloc] initWithFrame:CGRectMake(8, 3, w - 36, 13)];
         _lblActiveRouteBanner.font = [UIFont boldSystemFontOfSize:8.5];
         _lblActiveRouteBanner.textColor = [UIColor colorWithRed:0.10 green:0.32 blue:0.68 alpha:1.0];
-        _lblActiveRouteBanner.text = @"🗺️ TẠO / SỬA LỘ TRÌNH THEO LEVEL (Tự chọn cổng Warp gần nhất):";
+        _lblActiveRouteBanner.text = @"🗺️ TẠO / SỬA LỘ TRÌNH THEO CLASS & LEVEL (Chọn Class trước):";
         [editorCard addSubview:_lblActiveRouteBanner];
 
         CGFloat ecW = w - 20;
-        CGFloat lvBtnW = 86.0;
-        CGFloat newBtnW = 54.0;
-        CGFloat mapDropW = ecW - 12.0 - lvBtnW * 2.0 - newBtnW - 12.0;
+        CGFloat clsBtnW = 92.0;
+        CGFloat lvBtnW = 68.0;
+        CGFloat newBtnW = 48.0;
+        CGFloat mapDropW = ecW - 12.0 - clsBtnW - lvBtnW * 2.0 - newBtnW - 16.0;
 
+        _btnEditorClassDropdown = [UIButton buttonWithType:UIButtonTypeSystem];
+        _btnEditorClassDropdown.frame = CGRectMake(6, 19, clsBtnW, 22);
+        _btnEditorClassDropdown.backgroundColor = [UIColor colorWithRed:0.82 green:0.34 blue:0.10 alpha:1.0];
+        _btnEditorClassDropdown.layer.cornerRadius = 4.0;
+        [_btnEditorClassDropdown setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _btnEditorClassDropdown.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
+        [_btnEditorClassDropdown addTarget:self action:@selector(editorClassDropdownTapped) forControlEvents:UIControlEventTouchUpInside];
+        [editorCard addSubview:_btnEditorClassDropdown];
+
+        CGFloat xLv1 = 6 + clsBtnW + 4;
         _btnEditorMinLv = [UIButton buttonWithType:UIButtonTypeSystem];
-        _btnEditorMinLv.frame = CGRectMake(6, 19, lvBtnW, 22);
+        _btnEditorMinLv.frame = CGRectMake(xLv1, 19, lvBtnW, 22);
         _btnEditorMinLv.backgroundColor = [UIColor colorWithRed:0.93 green:0.95 blue:0.98 alpha:1.0];
         _btnEditorMinLv.layer.cornerRadius = 4.0;
         _btnEditorMinLv.layer.borderWidth = 1.0;
         _btnEditorMinLv.layer.borderColor = [UIColor colorWithRed:0.72 green:0.80 blue:0.90 alpha:1.0].CGColor;
         [_btnEditorMinLv setTitleColor:[UIColor colorWithRed:0.10 green:0.25 blue:0.50 alpha:1.0] forState:UIControlStateNormal];
-        _btnEditorMinLv.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
+        _btnEditorMinLv.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
         [_btnEditorMinLv addTarget:self action:@selector(editorMinLvTapped) forControlEvents:UIControlEventTouchUpInside];
         [editorCard addSubview:_btnEditorMinLv];
 
+        CGFloat xLv2 = xLv1 + lvBtnW + 4;
         _btnEditorMaxLv = [UIButton buttonWithType:UIButtonTypeSystem];
-        _btnEditorMaxLv.frame = CGRectMake(6 + lvBtnW + 4, 19, lvBtnW, 22);
+        _btnEditorMaxLv.frame = CGRectMake(xLv2, 19, lvBtnW, 22);
         _btnEditorMaxLv.backgroundColor = [UIColor colorWithRed:0.93 green:0.95 blue:0.98 alpha:1.0];
         _btnEditorMaxLv.layer.cornerRadius = 4.0;
         _btnEditorMaxLv.layer.borderWidth = 1.0;
         _btnEditorMaxLv.layer.borderColor = [UIColor colorWithRed:0.72 green:0.80 blue:0.90 alpha:1.0].CGColor;
         [_btnEditorMaxLv setTitleColor:[UIColor colorWithRed:0.10 green:0.25 blue:0.50 alpha:1.0] forState:UIControlStateNormal];
-        _btnEditorMaxLv.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
+        _btnEditorMaxLv.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
         [_btnEditorMaxLv addTarget:self action:@selector(editorMaxLvTapped) forControlEvents:UIControlEventTouchUpInside];
         [editorCard addSubview:_btnEditorMaxLv];
 
+        CGFloat xMap = xLv2 + lvBtnW + 4;
         _btnEditorMapDropdown = [UIButton buttonWithType:UIButtonTypeSystem];
-        _btnEditorMapDropdown.frame = CGRectMake(6 + (lvBtnW + 4) * 2, 19, mapDropW, 22);
+        _btnEditorMapDropdown.frame = CGRectMake(xMap, 19, mapDropW, 22);
         _btnEditorMapDropdown.backgroundColor = [UIColor colorWithRed:0.42 green:0.24 blue:0.72 alpha:1.0];
         _btnEditorMapDropdown.layer.cornerRadius = 4.0;
         [_btnEditorMapDropdown setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        _btnEditorMapDropdown.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
+        _btnEditorMapDropdown.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
         [_btnEditorMapDropdown addTarget:self action:@selector(editorMapDropdownTapped) forControlEvents:UIControlEventTouchUpInside];
         [editorCard addSubview:_btnEditorMapDropdown];
 
@@ -25186,7 +25194,7 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         _btnEditorNewRoute.layer.borderColor = [UIColor colorWithRed:0.75 green:0.80 blue:0.86 alpha:1.0].CGColor;
         [_btnEditorNewRoute setTitle:@"➕ Mới" forState:UIControlStateNormal];
         [_btnEditorNewRoute setTitleColor:[UIColor colorWithRed:0.15 green:0.35 blue:0.65 alpha:1.0] forState:UIControlStateNormal];
-        _btnEditorNewRoute.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
+        _btnEditorNewRoute.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
         [_btnEditorNewRoute addTarget:self action:@selector(editorNewRouteTapped) forControlEvents:UIControlEventTouchUpInside];
         [editorCard addSubview:_btnEditorNewRoute];
 
@@ -26767,15 +26775,54 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 
 - (void)refreshRouteEditorUI {
     NSString *mapName = rolRouteMapBaseName(_editorMapId);
-    [_btnEditorMinLv setTitle:[NSString stringWithFormat:@"Từ Lv: %d", _editorMinLevel] forState:UIControlStateNormal];
-    [_btnEditorMaxLv setTitle:[NSString stringWithFormat:@"Đến Lv: %d", _editorMaxLevel] forState:UIControlStateNormal];
+    if (_btnEditorClassDropdown) {
+        if (_editorClassCode.length > 0) {
+            [_btnEditorClassDropdown setTitle:[NSString stringWithFormat:@"🎭 %@ ▾", _editorClassCode] forState:UIControlStateNormal];
+            _btnEditorClassDropdown.backgroundColor = [UIColor colorWithRed:0.12 green:0.52 blue:0.78 alpha:1.0];
+        } else {
+            [_btnEditorClassDropdown setTitle:@"🎭 Chọn Class ▾" forState:UIControlStateNormal];
+            _btnEditorClassDropdown.backgroundColor = [UIColor colorWithRed:0.85 green:0.32 blue:0.10 alpha:1.0];
+        }
+    }
+    [_btnEditorMinLv setTitle:[NSString stringWithFormat:@"Từ: %d", _editorMinLevel] forState:UIControlStateNormal];
+    [_btnEditorMaxLv setTitle:[NSString stringWithFormat:@"Đến: %d", _editorMaxLevel] forState:UIControlStateNormal];
     [_btnEditorMapDropdown setTitle:[NSString stringWithFormat:@"🗺️ %@ ▾", mapName] forState:UIControlStateNormal];
     NSUInteger pinCnt = _editorPins ? _editorPins.count : 0;
     [_btnEditorOpenMap setTitle:[NSString stringWithFormat:@"🗺️ MỞ MAP & GHIM ĐIỂM (%lu điểm)", (unsigned long)pinCnt] forState:UIControlStateNormal];
     [_btnEditorSaveRoute setTitle:(_editingRouteId.length > 0 ? @"💾 CẬP NHẬT" : @"💾 LƯU MỚI") forState:UIControlStateNormal];
 }
 
+- (void)editorClassDropdownTapped {
+    UIViewController *topVC = [UIApplication sharedApplication].keyWindow.rootViewController;
+    while (topVC.presentedViewController) topVC = topVC.presentedViewController;
+    if (!topVC) return;
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"🎭 CHỌN CLASS CHO LỘ TRÌNH"
+                                                                   message:@"Chọn Class để xem và cấu hình các lộ trình tương ứng:"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    for (int i = 0; i < kRolRouteClassOptionCount; i++) {
+        NSString *code = [NSString stringWithUTF8String:kRolRouteClassOptions[i].code];
+        NSString *lbl = [NSString stringWithUTF8String:kRolRouteClassOptions[i].label];
+        NSString *title = ([_editorClassCode isEqualToString:code]) ? [NSString stringWithFormat:@"✅ %@", lbl] : lbl;
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            _editorClassCode = code;
+            _editingRouteId = nil;
+            [self refreshRouteEditorUI];
+            [self rebuildSavedRoutesListUI];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = _btnEditorClassDropdown;
+        sheet.popoverPresentationController.sourceRect = _btnEditorClassDropdown.bounds;
+    }
+    [topVC presentViewController:sheet animated:YES completion:nil];
+}
+
 - (void)editorNewRouteTapped {
+    if (_editorClassCode.length == 0) {
+        [self editorClassDropdownTapped];
+        return;
+    }
     _editingRouteId = nil;
     _editorMinLevel = 0;
     _editorMaxLevel = 10;
@@ -26783,6 +26830,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     if (cfg.customSavedRoutes.count > 0) {
         int maxSoFar = 0;
         for (NSDictionary *r in cfg.customSavedRoutes) {
+            if (![rolRouteClassCodeFromDict(r) isEqualToString:_editorClassCode]) continue;
             if (r[@"max_level"] != nil) {
                 int mx = [r[@"max_level"] intValue];
                 if (mx > maxSoFar) maxSoFar = mx;
@@ -26866,6 +26914,11 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 }
 
 - (void)editorOpenMapTapped {
+    if (_editorClassCode.length == 0) {
+        self.statusLabel.text = @"⚠️ Vui lòng chọn Class (DK, DW, ELF, MG...) trước khi mở Map!";
+        [self editorClassDropdownTapped];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
     [ROLRouteMapPickerView presentForMapId:_editorMapId
                                   minLevel:_editorMinLevel
@@ -26882,6 +26935,11 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 
 - (void)editorSaveRouteTapped {
     ROLSettings *cfg = [ROLSettings shared];
+    if (_editorClassCode.length == 0) {
+        self.statusLabel.text = @"⚠️ Bắt buộc chọn Class trước khi lưu lộ trình!";
+        [self editorClassDropdownTapped];
+        return;
+    }
     if (!_editorPins || _editorPins.count == 0) {
         self.statusLabel.text = @"⚠️ Hãy bấm 'Mở Map & Ghim điểm' để chọn ít nhất 1 vị trí!";
         return;
@@ -26896,10 +26954,11 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     NSString *rId = (_editingRouteId.length > 0)
         ? _editingRouteId
         : [NSString stringWithFormat:@"route_%ld_%u", (long)[[NSDate date] timeIntervalSince1970], arc4random_uniform(10000)];
-    NSString *rName = [NSString stringWithFormat:@"Lv %d-%d | %@ (%luđ)", minLv, maxLv, baseMap, (unsigned long)_editorPins.count];
+    NSString *rName = [NSString stringWithFormat:@"[%@] Lv %d-%d | %@ (%luđ)", _editorClassCode, minLv, maxLv, baseMap, (unsigned long)_editorPins.count];
 
     NSDictionary *routeDict = @{
         @"id": rId,
+        @"class": _editorClassCode,
         @"name": rName,
         @"min_level": @(minLv),
         @"max_level": @(maxLv),
@@ -26947,15 +27006,37 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [sub removeFromSuperview];
     }
     ROLSettings *cfg = [ROLSettings shared];
+    rolMigrateSavedRoutesClassToDK(cfg.customSavedRoutes);
     CGFloat listW = _savedRoutesListScroll.bounds.size.width;
     if (listW < 100) listW = 452.0;
 
-    if (cfg.customSavedRoutes.count == 0) {
+    // Bắt buộc chọn 1 Class trước rồi mới hiển thị danh sách lộ trình của Class đó!
+    if (_editorClassCode.length == 0) {
+        UILabel *pickClsLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 18, listW - 16, 65)];
+        pickClsLbl.numberOfLines = 4;
+        pickClsLbl.textAlignment = NSTextAlignmentCenter;
+        pickClsLbl.font = [UIFont boldSystemFontOfSize:9.0];
+        pickClsLbl.textColor = [UIColor colorWithRed:0.75 green:0.30 blue:0.08 alpha:1.0];
+        pickClsLbl.text = @"🎭 Vui lòng chọn Class (DK, DW, ELF, MG, DL, SUM) ở nút [🎭 Chọn Class ▾] phía trên\nđể hiển thị và cấu hình danh sách lộ trình tương ứng!\n(Các lộ trình cũ đã được tự động chuyển vào class DK)";
+        [_savedRoutesListScroll addSubview:pickClsLbl];
+        _savedRoutesListScroll.contentSize = CGSizeMake(listW, 95);
+        return;
+    }
+
+    NSMutableArray<NSNumber *> *filteredIndices = [NSMutableArray array];
+    for (NSInteger i = 0; i < (NSInteger)cfg.customSavedRoutes.count; i++) {
+        NSDictionary *r = cfg.customSavedRoutes[i];
+        if ([rolRouteClassCodeFromDict(r) isEqualToString:_editorClassCode]) {
+            [filteredIndices addObject:@(i)];
+        }
+    }
+
+    if (filteredIndices.count == 0) {
         UILabel *emptyLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 12, listW - 16, 70)];
         emptyLbl.numberOfLines = 4;
         emptyLbl.font = [UIFont systemFontOfSize:8.5];
         emptyLbl.textColor = [UIColor colorWithRed:0.35 green:0.42 blue:0.52 alpha:1.0];
-        emptyLbl.text = @"Chưa có lộ trình nào.\n💡 Chọn Từ Lv – Đến Lv + Map ở trên, bấm [🗺️ MỞ MAP & GHIM ĐIỂM] để ghim các vị trí trên bản đồ rồi bấm Lưu!\nVD: Lv 0–10 Lorencia (10đ), Lv 11–20 Lorencia (20đ), Lv 21–30 Devias (20đ).";
+        emptyLbl.text = [NSString stringWithFormat:@"Chưa có lộ trình nào cho class %@.\n💡 Chọn Từ Lv – Đến Lv + Map ở trên, bấm [🗺️ MỞ MAP & GHIM ĐIỂM] để ghim các vị trí trên bản đồ rồi bấm Lưu!", _editorClassCode];
         [_savedRoutesListScroll addSubview:emptyLbl];
         _savedRoutesListScroll.contentSize = CGSizeMake(listW, 90);
         return;
@@ -26963,8 +27044,9 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 
     CGFloat rowH = 26.0;
     CGFloat y = 2.0;
-    for (NSInteger i = 0; i < (NSInteger)cfg.customSavedRoutes.count; i++) {
-        NSDictionary *r = cfg.customSavedRoutes[i];
+    for (NSInteger k = 0; k < (NSInteger)filteredIndices.count; k++) {
+        NSInteger realIdx = [filteredIndices[k] integerValue];
+        NSDictionary *r = cfg.customSavedRoutes[realIdx];
         BOOL isActive = [r[@"id"] isEqualToString:cfg.activeSavedRouteId];
 
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(2, y, listW - 4, rowH - 2)];
@@ -26984,7 +27066,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(6, 2, lblW, rowH - 6)];
         lbl.font = [UIFont boldSystemFontOfSize:8.0];
         lbl.textColor = isActive ? [UIColor colorWithRed:0.06 green:0.45 blue:0.20 alpha:1.0] : [UIColor colorWithRed:0.15 green:0.20 blue:0.30 alpha:1.0];
-        lbl.text = [NSString stringWithFormat:@"%ld. %@%@", (long)(i + 1), isActive ? @"✅ " : @"", rolFormatSavedRouteDisplayTitle(r)];
+        lbl.text = [NSString stringWithFormat:@"%ld. %@%@", (long)(k + 1), isActive ? @"✅ " : @"", rolFormatSavedRouteDisplayTitle(r)];
         [row addSubview:lbl];
 
         CGFloat bx = lblW + 8.0;
@@ -26995,7 +27077,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [btnRun setTitle:@"▶ Chạy" forState:UIControlStateNormal];
         [btnRun setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         btnRun.titleLabel.font = [UIFont boldSystemFontOfSize:7.5];
-        btnRun.tag = i;
+        btnRun.tag = realIdx;
         [btnRun addTarget:self action:@selector(savedRouteRowRunTapped:) forControlEvents:UIControlEventTouchUpInside];
         [row addSubview:btnRun];
         bx += btnRunW + 3.0;
@@ -27007,7 +27089,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [btnEdit setTitle:@"✏️ Sửa" forState:UIControlStateNormal];
         [btnEdit setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         btnEdit.titleLabel.font = [UIFont boldSystemFontOfSize:7.5];
-        btnEdit.tag = i;
+        btnEdit.tag = realIdx;
         [btnEdit addTarget:self action:@selector(savedRouteRowEditTapped:) forControlEvents:UIControlEventTouchUpInside];
         [row addSubview:btnEdit];
         bx += btnEditW + 3.0;
@@ -27019,7 +27101,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [btnDel setTitle:@"🗑️" forState:UIControlStateNormal];
         [btnDel setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         btnDel.titleLabel.font = [UIFont boldSystemFontOfSize:8.0];
-        btnDel.tag = i;
+        btnDel.tag = realIdx;
         [btnDel addTarget:self action:@selector(savedRouteRowDeleteTapped:) forControlEvents:UIControlEventTouchUpInside];
         [row addSubview:btnDel];
 
@@ -27048,6 +27130,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     if (idx < 0 || idx >= (NSInteger)cfg.customSavedRoutes.count) return;
     NSDictionary *r = cfg.customSavedRoutes[idx];
     _editingRouteId = r[@"id"];
+    _editorClassCode = rolRouteClassCodeFromDict(r);
     _editorMinLevel = r[@"min_level"] ? [r[@"min_level"] intValue] : 0;
     _editorMaxLevel = r[@"max_level"] ? [r[@"max_level"] intValue] : 10;
     _editorMapId = rolRouteMapIdFromDict(r);
@@ -27104,7 +27187,12 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [self updateLiveInfo];
     }]];
 
+    rolMigrateSavedRoutesClassToDK(cfg.customSavedRoutes);
+    NSString *heroClsForPicker = rolDetectHeroClassCode(cfg);
     for (NSDictionary *r in cfg.customSavedRoutes) {
+        if (heroClsForPicker.length > 0 && ![rolRouteClassCodeFromDict(r) isEqualToString:heroClsForPicker]) {
+            continue;
+        }
         NSString *rId = r[@"id"];
         BOOL isActive = (!cfg.autoSelectRouteByLevel && [rId isEqualToString:cfg.activeSavedRouteId]);
         NSString *prefix = isActive ? @"✅ " : @"📍 ";
@@ -27844,12 +27932,15 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
             if (wf) { fprintf(wf, "1\n"); fclose(wf); chmod("/private/var/tmp/rol_watchdog_enabled", 0666); }
         }
         
+        // Khởi chạy lại từ đầu đúng lộ trình của nhân vật & reset cooldown tiếp tế!
+        s_lastSupplyRestockTime = 0;
+        rolEnsureActiveRouteApplied(cfg, NO);
         resetStepSubTarget();
         s_finalTarget = { -1, -1 };
         s_humanActiveTarget = { -1, -1 };
         g_botState = ROLBotStateIdle;
         g_corridorStepIdx = -1;
-        g_statusText = @"▶ Bot đã bật. Đang khởi chạy quy trình trên Game Engine...";
+        g_statusText = @"▶ Start Auto Play: Đang khởi chạy lại từ đầu...";
         updateFloatingBallManualOrAutoUI(true, false);
         ROL_Log(@"[ROLAuto] Autoplay toggled ON. Delegated to GameBootstrap.Update on Unity Engine thread.");
         [self closePanel];
@@ -27883,19 +27974,19 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     }
     ROLSettings *cfg = [ROLSettings shared];
     if (cfg.isBotRunning) {
-        [_toggleRunBtn setTitle:@"⏸ TẠM DỪNG AUTOPLAY" forState:UIControlStateNormal];
+        [_toggleRunBtn setTitle:@"⏹ STOP AUTO PLAY" forState:UIControlStateNormal];
         [_toggleRunBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _toggleRunBtn.backgroundColor = [UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:1.0];
         
-        [_toggleRunBtnPatrol setTitle:@"⏸ TẠM DỪNG AUTOPLAY" forState:UIControlStateNormal];
+        [_toggleRunBtnPatrol setTitle:@"⏹ STOP AUTO PLAY" forState:UIControlStateNormal];
         [_toggleRunBtnPatrol setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _toggleRunBtnPatrol.backgroundColor = [UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:1.0];
     } else {
-        [_toggleRunBtn setTitle:@"▶ BẮT ĐẦU AUTOPLAY" forState:UIControlStateNormal];
+        [_toggleRunBtn setTitle:@"▶ START AUTO PLAY" forState:UIControlStateNormal];
         [_toggleRunBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _toggleRunBtn.backgroundColor = [UIColor colorWithRed:0.10 green:0.62 blue:0.35 alpha:1.0];
         
-        [_toggleRunBtnPatrol setTitle:@"▶ BẮT ĐẦU AUTOPLAY" forState:UIControlStateNormal];
+        [_toggleRunBtnPatrol setTitle:@"▶ START AUTO PLAY" forState:UIControlStateNormal];
         [_toggleRunBtnPatrol setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         _toggleRunBtnPatrol.backgroundColor = [UIColor colorWithRed:0.10 green:0.62 blue:0.35 alpha:1.0];
     }
@@ -28232,24 +28323,26 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     if (cfg.isBotRunning) {
         clearManualInteractionState();
         s_manualGotoActive = NO;
+        s_lastSupplyRestockTime = 0;
         cfg.enableMuHelper = YES;
+        rolEnsureActiveRouteApplied(cfg, NO);
         resetStepSubTarget();
         s_finalTarget = { -1, -1 };
         s_humanActiveTarget = { -1, -1 };
         g_corridorStepIdx = -1;
         g_botState = ROLBotStateIdle;
         [cfg save];
-        g_statusText = @"▶ Bot đã bật (Auto). Đang khởi chạy quy trình...";
+        g_statusText = @"▶ Start Auto Play: Đang khởi chạy lại từ đầu...";
         _titleLabel.text = @"ROL\nAUTO";
         _titleLabel.textColor = [UIColor colorWithRed:0.2 green:1.0 blue:0.5 alpha:1.0];
-        ROL_Log(@"[ROLAuto] ⚡ Double-tap Floating Ball: BẬT AUTOPLAY (mode=%ld)!", (long)cfg.combatMode);
+        ROL_Log(@"[ROLAuto] ⚡ Double-tap Floating Ball: START AUTO PLAY (mode=%ld)!", (long)cfg.combatMode);
     } else {
         [cfg save];
         rolReleaseAllBotLocksForManualPlay(g_bootstrapInstance);
-        g_statusText = @"⏸ Đã chuyển sang chế độ điều khiển tay (Manual).";
-        _titleLabel.text = @"TAY\n(MAN)";
+        g_statusText = @"⏹ Đã bấm Stop Auto Play (Dừng hoàn toàn).";
+        _titleLabel.text = @"STOP\nAUTO";
         _titleLabel.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
-        ROL_Log(@"[ROLAuto] ⚡ Double-tap Floating Ball: Chuyển sang MANUAL (Tắt Auto)!");
+        ROL_Log(@"[ROLAuto] ⚡ Double-tap Floating Ball: STOP AUTO PLAY!");
     }
     if (_panel) {
         [_panel updateRunButtonUI];
@@ -30796,21 +30889,10 @@ static void hook_GameBootstrap_Update(void *self) {
         bool manualMapHoldActive = (s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil);
         bool handledByCustomRouteMode = false;
         if (!s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isBotRunning && cfg.heroLevel > 0) {
-            if (!cfg.autoSelectRouteByLevel) {
-                // Chế độ Manual lộ trình: tôn trọng 100% lộ trình user đã chọn, không cho auto preset ghi đè!
-                if (cfg.activeSavedRouteId.length > 0) {
-                    handledByCustomRouteMode = true;
-                }
-            } else {
-                // Chế độ Auto chọn lộ trình (default): tự map level nhân vật với lộ trình đã lưu khớp [min_level, max_level]
-                NSDictionary *matchedSaved = rolFindMatchingSavedRouteForLevel(cfg, (int)cfg.heroLevel);
-                if (matchedSaved) {
-                    handledByCustomRouteMode = true;
-                    NSString *mId = matchedSaved[@"id"] ?: @"";
-                    if (![cfg.activeSavedRouteId isEqualToString:mId] || cfg.customPatrolWaypoints.count == 0) {
-                        rolApplySavedRoute(matchedSaved, cfg, YES);
-                    }
-                }
+            if (rolEnsureActiveRouteApplied(cfg, YES)) {
+                handledByCustomRouteMode = true;
+            } else if (!cfg.autoSelectRouteByLevel && cfg.activeSavedRouteId.length > 0) {
+                handledByCustomRouteMode = true;
             }
         }
         if (!handledByCustomRouteMode && !manualMapHoldActive && !s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) && (cfg.combatMode == 2 || cfg.farmerModeEnabled || cfg.heroLevel <= 149 || isDkAutoBuild(cfg)) && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
@@ -31229,48 +31311,11 @@ static void hook_GameBootstrap_Update(void *self) {
         void *loginPtr = s_currentLoginClient ? s_currentLoginClient : getLoginClient(self);
         if (loginPtr && (uintptr_t)loginPtr > 0x100000000 && g_offset_login_unspent > 0) {
             int unspent = *(int32_t *)((uintptr_t)loginPtr + g_offset_login_unspent);
-            static NSTimeInterval s_unspentFirstSeen = 0;
-            static double s_unspentInitialPause = 1.8;
             static NSTimeInterval s_lastStatAddSendTime = 0;
-            static double s_nextStatClickGap = 0.45;
-            static int s_statClickStreak = 0;
-            static int s_targetStatBatchPts = 5;
-            static bool s_statDrainingActive = false;
+            // Cộng điểm tiềm năng NGAY LẬP TỨC sau khi lên level (không trì hoãn tích nhiều level)!
             if (unspent > 0 && unspent < 50000) {
-                ROLHumanPersona statPersona = getHumanPersona(cfg);
-                int needXbowStrUrgent = 0, needXbowAgiUrgent = 0;
-                getElfPendingCrossbowStatTargets(loginPtr, cfg, &needXbowStrUrgent, &needXbowAgiUrgent, NULL, NULL);
-                int curStrNow = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)loginPtr + g_offset_login_str) : 0;
-                int curAgiNow = (g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)loginPtr + g_offset_login_agi) : 0;
-                bool urgentGearStat = (cfg.heroLevel < 35) ||
-                                      (isDkAutoBuild(cfg) && hasDkBuildPendingGearStat(loginPtr, cfg)) ||
-                                      (needXbowStrUrgent > 0 && curStrNow < needXbowStrUrgent) ||
-                                      (needXbowAgiUrgent > 0 && curAgiNow < needXbowAgiUrgent);
-                if (s_unspentFirstSeen == 0) {
-                    s_unspentFirstSeen = now;
-                    bool busyFightingStat = isHeroActivelyTakingDamage();
-                    // Ở cấp >= 35 khi không cần STR/AGI gấp để đeo vũ khí mới: đôi khi tích 1..3 level (5..15 điểm) hoặc chờ 18..75s mới mở bảng cộng điểm như người thật!
-                    s_targetStatBatchPts = urgentGearStat ? 1 : (5 * (1 + (int)arc4random_uniform(3)));
-                    double baseWaitLo = urgentGearStat ? (busyFightingStat ? 1.8 : 1.0) : 14.0;
-                    double baseWaitHi = urgentGearStat ? (busyFightingStat ? 4.2 : 2.6) : 68.0;
-                    s_unspentInitialPause = rolHumanAsymRand(baseWaitLo, baseWaitHi, statPersona.seed ^ arc4random()) * statPersona.tempoScale;
-                    s_statClickStreak = 0;
-                    s_statDrainingActive = false;
-                }
-                if (!s_statDrainingActive && (urgentGearStat || unspent >= s_targetStatBatchPts || (now - s_unspentFirstSeen >= s_unspentInitialPause))) {
-                    s_statDrainingActive = true;
-                }
-                double initialReadyWait = urgentGearStat ? s_unspentInitialPause : MIN(s_unspentInitialPause, 2.4);
-                if (s_statDrainingActive && (now - s_unspentFirstSeen >= initialReadyWait) && (now - s_lastStatAddSendTime >= s_nextStatClickGap)) {
+                if (now - s_lastStatAddSendTime >= 0.14) {
                     s_lastStatAddSendTime = now;
-                    s_statClickStreak++;
-                    // Nhịp bấm từng điểm tự nhiên theo persona (cứ 4-7 click lại nghỉ 0.85-1.75s như ngón tay người thật)
-                    s_nextStatClickGap = rolHumanAsymRand(0.28, 0.74, statPersona.seed ^ (uint32_t)(unspent * 131 + s_statClickStreak)) * statPersona.tempoScale;
-                    int streakBreakAt = 4 + (int)((statPersona.seed >> 5) % 4u);
-                    if (s_statClickStreak >= streakBreakAt && (arc4random_uniform(100) < 42)) {
-                        s_nextStatClickGap += rolHumanAsymRand(0.65, 1.65, statPersona.seed ^ 0xBEEFu);
-                        s_statClickStreak = 0;
-                    }
                     int sType = (int)cfg.selectedStatType;
                     int userChosenStat = (cfg.selectedStatType >= 0 && cfg.selectedStatType <= 4) ? (int)cfg.selectedStatType : 1;
                     bool dkBuild = isDkAutoBuild(cfg);
@@ -31330,10 +31375,6 @@ static void hook_GameBootstrap_Update(void *self) {
                         ROL_Log(@"[ROLAuto Stats] 📤 Tự động cộng 1 điểm vào stat %d (Điểm tiềm năng còn lại: %d)...", sType, unspent);
                     }
                 }
-            } else {
-                s_unspentFirstSeen = 0;
-                s_statClickStreak = 0;
-                s_statDrainingActive = false;
             }
         }
     }
@@ -31762,126 +31803,10 @@ static void hook_GameBootstrap_Update(void *self) {
     checkDesyncAndRecover(self, cfg, now);
     
     
-    // ==============================================================================
-    // THAO TÁC THỦ CÔNG CỦA NGƯỜI CHƠI (MANUAL USER INTERACTION YIELD & OVERRIDE)
-    // ==============================================================================
-    // Nếu người chơi đang chạm màn hình (kéo joystick, chạm di chuyển, bấm skill, nhặt đồ tay)
-    // hoặc vừa mới thao tác trong vòng 2.0s (hoặc đang di chuyển theo điểm chạm tay):
-    // BOT TẠM THỜI NHƯỜNG QUYỀN ĐIỀU KHIỂN HOÀN TOÀN CHO NGƯỜI CHƠI!
-    // TUYỆT ĐỐI KHÔNG gọi stepTowardsTarget, KHÔNG Halt, KHÔNG xoay hướng, KHÔNG cướp quyền!
-    static bool s_wasManualInteracting = false;
-    static bool s_helperPausedForManual = false;
-    if (isUserManuallyInteracting()) {
-        s_wasManualInteractingFlag = true;
-        checkAndRestoreMultiPointBrightness();
-        if (!s_wasManualInteracting) {
-            s_wasManualInteracting = true;
-            if (cfg.ultraSmoothMode && UnityApplication_set_targetFrameRate) {
-                @try { UnityApplication_set_targetFrameRate(30); } @catch (id ex) {}
-            }
-            // Tạm dừng MU Helper gốc nếu đang bật để không tranh chấp thao tác nhặt / bán / vứt đồ thủ công của người chơi!
-            if (isHelperActive(self)) {
-                stopHelperOnlyIfActive(self);
-                s_helperPausedForManual = true;
-            }
-            ROL_Log(@"[ROLAuto] 🎮 Phát hiện thao tác thủ công (Manual) -> Tạm nhường quyền điều khiển 100%% cho người chơi!");
-            resetStepSubTarget();
-        }
-        g_statusText = @"🎮 Đang điều khiển tay (Manual)...";
-        updateFloatingBallManualOrAutoUI(cfg.isBotRunning, true);
-        // TUYỆT ĐỐI KHÔNG gọi scanGroundDrops, không gửi packet loot ngầm làm nghẽn/khựng di chuyển thủ công!
-        return;
-    } else if (s_wasManualInteracting) {
-        s_wasManualInteracting = false;
-        s_wasManualInteractingFlag = false;
-        if (cfg.ultraSmoothMode) {
-            applyUltraSmoothEngineAndClearRam(false, false);
-        }
-        g_statusText = @"▶️ Tự động tiếp tục điều khiển...";
-        ROL_Log(@"[ROLAuto] ▶️ Kết thúc thao tác thủ công -> Tự động tiếp tục điều khiển!");
-        updateFloatingBallManualOrAutoUI(cfg.isBotRunning, false);
-        resetStepSubTarget();
-        if (s_helperPausedForManual) {
-            s_helperPausedForManual = false;
-            if (g_botState == ROLBotStateFarming) {
-                ensureHelperRunning(self);
-            }
-        }
-        
-        // Quét ngay xem tại vị trí người chơi vừa đưa nhân vật tới có quái vật không:
-        int monKeyAfterManual = -1;
-        TileCoord monCoordAfterManual = {0, 0};
-        int monsFoundAfterManual = scanMonstersNearHero(self, cfg.currentCoord, 9.5f, &monKeyAfterManual, &monCoordAfterManual);
-        
-        if (monsFoundAfterManual > 0 && monKeyAfterManual >= 0) {
-            // Người chơi vừa dắt nhân vật đến trước mặt bãi quái -> CHUYỂN NGAY SANG FARMING VÀ TẤN CÔNG NGAY!
-            g_botState = ROLBotStateFarming;
-            s_farmingStartTime = now;
-            s_lastPatrolMonsterSeen = now;
-            
-            // Tìm trạm tuần tra gần nhất trong danh sách để đồng bộ lộ trình
-            if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
-                float bestD = 9999.0f;
-                int bestIdx = 0;
-                for (int w = 0; w < (int)cfg.customPatrolWaypoints.count; w++) {
-                    TileCoord wp;
-                    [cfg.customPatrolWaypoints[w] getValue:&wp];
-                    float d = hypotf((float)(cfg.currentCoord.x - wp.x), (float)(cfg.currentCoord.y - wp.y));
-                    if (d < bestD) {
-                        bestD = d;
-                        bestIdx = w;
-                    }
-                }
-                s_patrolStationIdx = bestIdx;
-            }
-            ROL_Log(@"[ROLAuto Manual] ⚔️ Phát hiện %d quái tại (%d, %d) ngay sau thao tác tay -> Kích hoạt Farm tại chỗ tiêu diệt ngay, không đứng im!",
-                    monsFoundAfterManual, monCoordAfterManual.x, monCoordAfterManual.y);
-            void *pCtrl = (GameBootstrap_get_Player ? GameBootstrap_get_Player(self) : NULL);
-            if (pCtrl && PlayerController_Halt) PlayerController_Halt(pCtrl);
-            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-            if (GameBootstrap_StopWalkForCast) GameBootstrap_StopWalkForCast(self);
-            releaseVirtualJoystick(self);
-        } else {
-            // Không có quái xung quanh: Cập nhật trạm gần nhất để tiếp tục hành trình mượt mà từ vị trí hiện tại
-            int curMManual = getCurrentMapIndex(self);
-            bool inTown = isInsideTownSafezone(curMManual, cfg.currentCoord);
-            if (!inTown && s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil) {
-                float movedFromSpot = hypotf((float)(cfg.currentCoord.x - cfg.targetSpot.x), (float)(cfg.currentCoord.y - cfg.targetSpot.y));
-                if (movedFromSpot > 12.0f) {
-                    NSString *manualDetMap = getDetailedMapName(curMManual, cfg.currentCoord.x, cfg.currentCoord.y);
-                    cfg.targetSpot = cfg.currentCoord;
-                    cfg.targetMapName = manualDetMap;
-                    cfg.recentMarkedMap = manualDetMap;
-                    cfg.recentMarkedSpot = cfg.currentCoord;
-                    if (cfg.combatMode == 2) {
-                        cfg.selectedLevelPreset = -1;
-                        [cfg.customPatrolWaypoints removeAllObjects];
-                        TileCoord curC = cfg.currentCoord;
-                        [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&curC objCType:@encode(TileCoord)]];
-                        s_patrolStationIdx = 0;
-                    }
-                    [cfg save];
-                    ROL_Log(@"[ROLAuto ManualWarp] 📍 Lưu bãi thử nghiệm mới theo thao tác tay: [%@] (%d, %d)", manualDetMap, cfg.currentCoord.x, cfg.currentCoord.y);
-                }
-            }
-            if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0 && !inTown) {
-                float bestD = 9999.0f;
-                int bestIdx = 0;
-                for (int w = 0; w < (int)cfg.customPatrolWaypoints.count; w++) {
-                    TileCoord wp;
-                    [cfg.customPatrolWaypoints[w] getValue:&wp];
-                    float d = hypotf((float)(cfg.currentCoord.x - wp.x), (float)(cfg.currentCoord.y - wp.y));
-                    if (d < bestD) {
-                        bestD = d;
-                        bestIdx = w;
-                    }
-                }
-                s_patrolStationIdx = bestIdx;
-            }
-        }
-    } else {
-        updateFloatingBallManualOrAutoUI(cfg.isBotRunning, false);
-    }
+    // Khi Auto Play đang chạy (chưa bấm Stop Auto Play):
+    // Người chơi chạm màn hình, mở hòm đồ, xem chỉ số... KHÔNG làm gián đoạn hay dừng Auto Play!
+    s_wasManualInteractingFlag = false;
+    updateFloatingBallManualOrAutoUI(cfg.isBotRunning, false);
 
     // NẾU CỬA HÀNG NPC ĐANG MỞ THỦ CÔNG: TẠM DỪNG BOT HOÀN TOÀN ĐỂ NGƯỜI CHƠI MUA/BÁN/XEM ĐỒ THOẢI MÁI
     void *shop = (g_offset_npcShop > 0) ? *(void **)((uintptr_t)self + g_offset_npcShop) : NULL;
@@ -32601,6 +32526,39 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     }
     
+    // TỰ ĐỘNG VỀ MUA HP / MP / DỌN RÁC NGAY TRONG LÚC ĐANG FARM / DI CHUYỂN (KHÔNG CẦN STOP/START LẠI AUTO!):
+    {
+        bool busyForPotions = (g_botState == ROLBotStateGoingToNPC ||
+                               g_botState == ROLBotStateBuyingSupplies ||
+                               g_botState == ROLBotStateGoingToGearShop ||
+                               g_botState == ROLBotStateBuyingGear ||
+                               g_botState == ROLBotStateGoingToVault ||
+                               g_botState == ROLBotStateStashingVault ||
+                               g_botState == ROLBotStateBrowsingLorenciaPShops ||
+                               g_botState == ROLBotStateDoingQuest150 ||
+                               g_botState == ROLBotStateDoingPostQuestTrade ||
+                               g_botState == ROLBotStateDeadRecovering);
+        if (!isDead && cfg.isBotRunning && !busyForPotions && !s_manualGotoActive &&
+            (cfg.buyHp || cfg.buyMp || cfg.autoCleanJunk) &&
+            (s_lastSupplyRestockTime <= 0 || now - s_lastSupplyRestockTime >= 25.0)) {
+            static NSTimeInterval s_lastGlobalPotionCheck = 0;
+            if (now - s_lastGlobalPotionCheck >= 2.0) {
+                s_lastGlobalPotionCheck = now;
+                if (checkNeedsSupplies(self, cfg)) {
+                    int remHpP = getRemainingHpCount(self);
+                    int remMpP = getRemainingMpCount(self);
+                    ROL_Log(@"[ROLAuto SupplyLive] 🛒 Phát hiện hết tiếp tế ngoài bãi (HP=%d [buy=%d], MP=%d [buy=%d]) -> Tự động về NPC mua ngay!",
+                            remHpP, cfg.buyHp, remMpP, cfg.buyMp);
+                    if (BatterySaver_Exit) BatterySaver_Exit();
+                    s_batterySaverAutoEntered = false;
+                    s_farmingStartTime = 0;
+                    beginGoingToSupplyNpc(self, cfg, now, nil);
+                    goto run_main_fsm;
+                }
+            }
+        }
+    }
+
     // TỰ ĐỘNG VỀ NORIA MUA NGAY KHI HẾT CUNG TÊN (ÁP DỤNG CẢ TRONG LÀNG LẪN NGOÀI BÃI FARM):
     // Bất kỳ nhân vật cầm Cung/Nỏ nào hết sạch tên/đạn (cấp < 220 chưa có Infinity Arrow, hoặc người dùng bật Mua Tên)
     // sẽ lập tức tự động warp/chạy về Noria gặp NPC Lala mua đúng loại đạn tương ứng với cung/nỏ rồi quay lại bãi!
@@ -34624,25 +34582,15 @@ run_main_fsm:
             }
 
             if (expectedSupplyMap == 0) {
-                // Lorencia: Potion Girl Amy (253, mặc định 125,86 ngoài Cổng Nam) <-> fallback Lumen (121,135 trong thành)
-                // Tự đọc tọa độ thực của Amy qua NpcManager nếu đang trong tầm nhìn (tương thích mọi bản server)!
+                // Lorencia: Potion Girl Amy (253, trong thành Lorencia 134, 131) <-> fallback Lumen (121, 135 trong thành)
+                // Cả 2 NPC đều nằm TRONG thành Lorencia SafeZone -> nếu đang ngoài thành thì vào cổng gần nhất, đã trong thành đi thẳng tới NPC!
                 TileCoord lorWp = supplyStand;
                 bool curInLorSafe = isInsideTownSafezone(0, cfg.currentCoord);
-                if (!s_supplyLorenciaUseLumenFallback) {
-                    int liveAmyIdx = resolveLorenciaShopNpcIndex(self, 253);
-                    void *npcsSup = (g_offset_npcs > 0) ? *(void **)((uintptr_t)self + g_offset_npcs) : NULL;
-                    int liveAx = 0, liveAy = 0;
-                    if (liveAmyIdx >= 0 && npcsSup && NpcManager_TryGetTile && NpcManager_TryGetTile(npcsSup, liveAmyIdx, &liveAx, &liveAy) && liveAx > 0 && liveAy > 0) {
-                        lorWp = SafeAStar::snapToWalkable(self, (TileCoord){ liveAx, liveAy > 1 ? liveAy - 1 : liveAy });
-                    } else if (curInLorSafe && cfg.currentCoord.y >= 113) {
-                        lorWp = (TileCoord){ 132, 110 }; // Ra qua Cổng Nam Lorencia tới Potion Girl Amy (125, 86)
-                    }
-                } else {
-                    if (!curInLorSafe) {
-                        if (cfg.currentCoord.x > 152) lorWp = (TileCoord){ 149, 128 };
-                        else if (cfg.currentCoord.x < 115) lorWp = (TileCoord){ 117, 128 };
-                        else if (cfg.currentCoord.y < 112) lorWp = (TileCoord){ 132, 115 };
-                    }
+                if (!curInLorSafe) {
+                    if (cfg.currentCoord.x > 152) lorWp = (TileCoord){ 149, 128 };
+                    else if (cfg.currentCoord.x < 115) lorWp = (TileCoord){ 117, 128 };
+                    else if (cfg.currentCoord.y < 112) lorWp = (TileCoord){ 132, 115 };
+                    else if (cfg.currentCoord.y > 146) lorWp = (TileCoord){ 132, 143 };
                 }
                 g_corridorStepIdx = -1;
                 g_statusText = [NSString stringWithFormat:@"Đang tới %@ (%d, %d)...", supplyLabel, lorWp.x, lorWp.y];
@@ -34738,12 +34686,19 @@ run_main_fsm:
                 if (shop && NpcShopWindow_OnEscape) NpcShopWindow_OnEscape(shop);
                 if (login && MuLoginClient_SendShopClose) MuLoginClient_SendShopClose(login);
                 if (login && MuLoginClient_SendNpcTalkClose) MuLoginClient_SendNpcTalkClose(login);
+                s_botClosingShopGraceUntil = now + 3.0;
                 
-                s_lastSupplyRestockTime = now; // Cooldown 90s
+                s_lastSupplyRestockTime = now; // Cooldown 25s
+                rolEnsureActiveRouteApplied(cfg, NO);
                 int curGoldWd = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
                 int curMapWd = getCurrentMapIndex(self);
                 int targetMapIdx = getMapIndexFromName(cfg.targetMapName);
                 int moveIdx = getMoveIndexForWarp(cfg.targetMapName, targetMapIdx, cfg.targetSpot);
+                if (cfg.combatMode == 2 && cfg.customPatrolWaypoints && cfg.customPatrolWaypoints.count > 0) {
+                    int routeMove = -1;
+                    rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &routeMove, NULL, NULL, NULL, NULL, NULL);
+                    if (routeMove >= 0) moveIdx = routeMove;
+                }
                 if (targetMapIdx != curMapWd && curGoldWd < 2000) {
                     beginTempZenFarmForWarp(self, cfg, curMapWd, curGoldWd, "BuyWatchdog");
                     break;
@@ -35479,9 +35434,19 @@ run_main_fsm:
                         break;
                     }
 
+                    // Luôn đồng bộ lại đúng lộ trình của nhân vật (Auto theo Class+Level hoặc Manual đã chọn) TRƯỚC KHI rời shop tiếp tế!
+                    // Tránh tình trạng mua ở Amy Lorencia xong lại chạy ra đánh quái ở Lorencia thay vì quay về map của lộ trình!
+                    rolEnsureActiveRouteApplied(cfg, NO);
+                    s_botClosingShopGraceUntil = now + 3.0;
+
                     int curMapEnd = getCurrentMapIndex(self);
                     int targetMapIdx = getMapIndexFromName(cfg.targetMapName);
                     int moveIdx = getMoveIndexForWarp(cfg.targetMapName, targetMapIdx, cfg.targetSpot);
+                    if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
+                        int routeMove = moveIdx;
+                        rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &routeMove, NULL, NULL, NULL, NULL, NULL);
+                        if (routeMove > 0) moveIdx = routeMove;
+                    }
                     if (targetMapIdx != curMapEnd && curGoldNow < 2000) {
                         ROL_Log(@"[ROLAuto Buy] Tiếp tế xong (HP:%d, MP:%d, Arrow:%d) nhưng thiếu Zen Warp [%@] (%d < 2000) -> Ra ngoài thành nhặt Zen!",
                                 recordedHp, recordedMp, recordedArrow, cfg.targetMapName, curGoldNow);
@@ -35492,9 +35457,9 @@ run_main_fsm:
                         ROL_Log(@"[ROLAuto Buy] Bãi tuần tra ngay trên map [%d] -> Đi bộ tiếp tục tuần tra (không warp)", curMapEnd);
                     } else {
                         executeWarp(self, moveIdx);
+                        s_lastWarpTime = now;
                     }
-                    s_lastWarpTime = now;
-                    ROL_Log(@"[ROLAuto Buy] TIẾP TẾ HOÀN TẤT! Đã mua HP:%d, MP:%d, Arrow:%d. Túi đồ hiện có: Arrow=%d/%d, MP=%d/%d, HP=%d/%d. Warp sang bãi [%@] moveIndex %d...",
+                    ROL_Log(@"[ROLAuto Buy] TIẾP TẾ HOÀN TẤT! Đã mua HP:%d, MP:%d, Arrow:%d. Túi đồ hiện có: Arrow=%d/%d, MP=%d/%d, HP=%d/%d. Về lộ trình [%@] moveIndex %d...",
                             recordedHp, recordedMp, recordedArrow, actualArrowsNow, targetArrowQtyFinal, actualMpNow, targetMpQtyFinal, actualHpNow, targetHpQtyFinal, cfg.targetMapName, moveIdx);
                     
                     g_corridorStepIdx = -1;
