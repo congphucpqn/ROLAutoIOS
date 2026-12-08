@@ -22507,10 +22507,6 @@ static void ensureHelperRunning(void *self) {
                 void *helper = *(void **)((uintptr_t)self + g_offset_helperConfig);
                 if ((uintptr_t)helper >= 0x100000000) {
                     if (g_off_hlp_attackOn) *(uint8_t *)((uintptr_t)helper + g_off_hlp_attackOn) = 1;
-                    // Tăng tầm quét quái & nhặt đồ MU Helper lên tối đa (8 ô) để không bị khựng chờ quái xa
-                    if (g_off_hlp_huntingRange) *(int32_t *)((uintptr_t)helper + g_off_hlp_huntingRange) = 8;
-                    if (g_off_hlp_obtainRange) *(int32_t *)((uintptr_t)helper + g_off_hlp_obtainRange) = 8;
-                    if (g_off_hlp_maxObtainRange) *(int32_t *)((uintptr_t)helper + g_off_hlp_maxObtainRange) = 8;
                     if (g_off_hlp_pickSelected) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickSelected) = 1;
                     if (g_off_hlp_pickJewels) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickJewels) = cfg.lootJewels ? 1 : 0;
                     if (g_off_hlp_pickExcellent) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickExcellent) = cfg.lootExcellent ? 1 : 0;
@@ -22521,45 +22517,6 @@ static void ensureHelperRunning(void *self) {
                         bool needZenAllCls = (cfg.heroLevel > 0 && cfg.heroLevel < 150 && curGoldHlp < 250000);
                         bool needZenNow = cfg.lootZen || needZenAllCls || (isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(lHlp, cfg));
                         *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickMoney) = needZenNow ? 1 : 0;
-                    }
-                    // Tự động đồng bộ Buff Skill theo Class vào MuHelperConfig nếu các ô Buff đang trống (không ghi đè buff người dùng tự chọn!)
-                    static NSTimeInterval s_lastBuffSyncAt = 0;
-                    NSTimeInterval nowBuff = [NSDate timeIntervalSinceReferenceDate];
-                    if (nowBuff - s_lastBuffSyncAt >= 5.0) {
-                        s_lastBuffSyncAt = nowBuff;
-                        if (g_off_hlp_buffExpireRecast > 0) {
-                            int32_t recast = *(int32_t *)((uintptr_t)helper + g_off_hlp_buffExpireRecast);
-                            if (recast < 0 || recast > 60) {
-                                *(int32_t *)((uintptr_t)helper + g_off_hlp_buffExpireRecast) = 10;
-                            }
-                        }
-                        if (g_off_hlp_buffSkill > 0 && GameBootstrap_SkillIndexOf) {
-                            void *arr = *(void **)((uintptr_t)helper + g_off_hlp_buffSkill);
-                            if (arr && (uintptr_t)arr >= 0x100000000) {
-                                uint32_t len = *(uint32_t *)((uintptr_t)arr + 0x18);
-                                int32_t *slots = (int32_t *)((uintptr_t)arr + 0x20);
-                                bool hasAnyBuff = false;
-                                for (uint32_t bi = 0; bi < len && bi < 6; bi++) {
-                                    if (slots[bi] > 0) { hasAnyBuff = true; break; }
-                                }
-                                if (!hasAnyBuff && len > 0 && len <= 12) {
-                                    // Ưu tiên Buff đa Class: ELF (77,220,28,27,26), DK (48), DW (16,233), DL (64), SUM (218,217)
-                                    static const int kAutoClassBuffs[] = { 77, 220, 28, 27, 26, 48, 16, 233, 64, 218, 217 };
-                                    uint32_t wIdx = 0;
-                                    for (size_t k = 0; k < sizeof(kAutoClassBuffs) / sizeof(kAutoClassBuffs[0]) && wIdx < len && wIdx < 3; k++) {
-                                        int bId = kAutoClassBuffs[k];
-                                        int sIdx = GameBootstrap_SkillIndexOf(self, bId);
-                                        if (sIdx >= 0) {
-                                            slots[wIdx++] = bId;
-                                        }
-                                    }
-                                    if (wIdx > 0 && g_off_hlp_buffOn > 0) {
-                                        *(uint8_t *)((uintptr_t)helper + g_off_hlp_buffOn) = 1;
-                                        ROL_Log(@"[ROLAuto Buff] ✨ Tự động kích hoạt %u Buff Class vào MU Helper (slot0=%d)!", wIdx, slots[0]);
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             } @catch (id ex) {}
@@ -33785,11 +33742,10 @@ run_main_fsm:
                         s_desyncLureActive = false;
                         int altKey = rolFindAlternateMonsterKey(self, s_desyncSwitchFromKey, cfg.currentCoord);
                         if (altKey >= 0) {
+                            // Chỉ giải phóng khóa mục tiêu lag (-1) để MU Helper gốc tự gọi HelperEngage khóa đúng con quái kế tiếp (tuyệt đối không ghi thẳng key vào _helperTarget!)
                             clearBootstrapTargetLock(self);
-                            if (g_offset_helperTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_helperTarget) = altKey;
-                            if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_pendingTarget) = altKey;
-                            g_statusText = [NSString stringWithFormat:@"🔄 Quái cũ lag (10 lần không chết) -> Đổi sang quái mới (key=%d)!", altKey];
-                            ROL_Log(@"[ROLAuto DesyncGuard] ✅ Đã chuyển mục tiêu từ key=%d sang quái mới key=%d!", s_desyncSwitchFromKey, altKey);
+                            g_statusText = [NSString stringWithFormat:@"🔄 Quái cũ lag (10 lần không chết) -> Nhường MU Helper chuyển sang quái mới (key=%d)!", altKey];
+                            ROL_Log(@"[ROLAuto DesyncGuard] ✅ Đã bỏ khóa quái lag key=%d -> MU Helper tự chọn quái gần nhất (gợi ý key=%d)!", s_desyncSwitchFromKey, altKey);
                         } else {
                             s_desyncLureMobKey = s_desyncSwitchFromKey;
                             s_desyncLureRequested = true;
@@ -33992,8 +33948,9 @@ run_main_fsm:
             // ==============================================================================
             ensureHelperRunning(self);
 
-            // TĂNG TỐC CHUYỂN MỤC TIÊU KHI QUÁI ĐÃ CHẾT (ZERO-STALL HANDOVER CHO MU HELPER GỐC):
-            // Khi _helperTarget đang trỏ vào xác quái vừa chết -> xóa ngay & bàn giao con quái sống gần nhất để MU Helper đánh liền tay không bị khựng 0.5-1.5s!
+            // GIẢI PHÓNG KHÓA XÁC QUÁI ĐÃ CHẾT AN TOÀN CHO MU HELPER GỐC:
+            // Chỉ giải phóng về -1 (clearBootstrapTargetLock) khi _helperTarget đang kẹt vào quái đã chết,
+            // để chính MU Helper gốc tự gọi HelperEngage khóa con quái sống kế tiếp ngay frame sau (không bao giờ ghi thẳng key sống vào _helperTarget!).
             if (!inTownSafeForFarm && isHelperActive(self) && g_offset_helperTarget > 0 && g_offset_npcs > 0 && NpcManager_IsDead) {
                 try {
                     @try {
@@ -34001,10 +33958,7 @@ run_main_fsm:
                         if (curHlpKey >= 0) {
                             void *npcMgrFast = *(void **)((uintptr_t)self + g_offset_npcs);
                             if (npcMgrFast && (uintptr_t)npcMgrFast >= 0x100000000 && NpcManager_IsDead(npcMgrFast, curHlpKey)) {
-                                int nextAliveKey = rolFindAlternateMonsterKey(self, curHlpKey, cfg.currentCoord);
-                                *(int32_t *)((uintptr_t)self + g_offset_helperTarget) = nextAliveKey;
-                                if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_pendingTarget) = nextAliveKey;
-                                if (g_offset_aimTarget > 0 && nextAliveKey >= 0) *(int32_t *)((uintptr_t)self + g_offset_aimTarget) = nextAliveKey;
+                                clearBootstrapTargetLock(self);
                             }
                         }
                     } @catch (id ex) {}
@@ -34430,8 +34384,16 @@ run_main_fsm:
                     s_scoutWpCompSince = 0;
                 }
 
-                // Cập nhật thời điểm thấy quái gần nhất cho Smart Patrol Dwell & Spot Scout
-                int liveMobsNear8 = scanMonstersNearHero(self, cfg.currentCoord, 8.5f, NULL, NULL);
+                // Cập nhật số quái gần nhất theo chu kỳ 0.5s cho Spot Scout & Lock (tránh quét lặp mỗi frame và không chặn bước chạy khi MU Helper đã rảnh!)
+                static NSTimeInterval s_lastScoutMobScanAt = 0;
+                static int s_cachedScoutMobsNear = 0;
+                if (now - s_lastScoutMobScanAt >= 0.5) {
+                    s_lastScoutMobScanAt = now;
+                    s_cachedScoutMobsNear = eligibleForSpotScout
+                        ? scanMonstersNearHero(self, cfg.currentCoord, 8.5f, NULL, NULL)
+                        : s_cachedMonstersNear;
+                }
+                int liveMobsNear8 = s_cachedScoutMobsNear;
                 if (liveMobsNear8 > 0) {
                     s_stationLastMobSeenAt = now;
                     s_scoutWpLastMobAt = now;
@@ -34566,33 +34528,14 @@ run_main_fsm:
                     }
                 }
 
-                static NSTimeInterval s_stationIdleWithMobSince = 0;
                 if (!cruisingForward && !scoutJustSkipped && runNativeHelperAtPatrolSpot(self, player)) {
                     s_humanProgressTime = now;
-                    s_stationIdleWithMobSince = 0;
                     if (eligibleForSpotScout && !s_scoutLocked) {
                         int remMin = MAX(1, (int)ceil((s_scoutDurationSec - (now - s_scoutStartedAt)) / 60.0));
                         g_statusText = [NSString stringWithFormat:@"🔭 Trinh sát [%d/%d] (khóa sau ~%dp) | Quái: %d", s_patrolStationIdx + 1, numWps, remMin, liveMobsNear8];
                     } else {
-                        g_statusText = [NSString stringWithFormat:@"MU Helper tại trạm [%d/%d] | Quái: %d", s_patrolStationIdx + 1, numWps, liveMobsNear8];
+                        g_statusText = [NSString stringWithFormat:@"MU Helper tại trạm [%d/%d]", s_patrolStationIdx + 1, numWps];
                     }
-                    break;
-                }
-
-                // SMART PATROL DWELL: Nán lại tối đa 3.2s khi thấy quái sống gần đó (chống kẹt nếu quái bị chắn tường) hoặc 2.4s ngay sau khi vừa diệt quái xong tại trạm!
-                if (!cruisingForward && !scoutJustSkipped && !isFastMazeSweep && liveMobsNear8 > 0) {
-                    if (s_stationIdleWithMobSince <= 0) s_stationIdleWithMobSince = now;
-                    if (now - s_stationIdleWithMobSince < 3.2) {
-                        s_humanProgressTime = now;
-                        break;
-                    }
-                } else {
-                    s_stationIdleWithMobSince = 0;
-                }
-                float distToTargetDwell = hypotf((float)(cfg.currentCoord.x - s_humanActiveTarget.x), (float)(cfg.currentCoord.y - s_humanActiveTarget.y));
-                if (!cruisingForward && !scoutJustSkipped && !isFastMazeSweep && distToTargetDwell <= 3.5f && (now - s_stationLastMobSeenAt < 2.4)) {
-                    s_humanProgressTime = now;
-                    g_statusText = [NSString stringWithFormat:@"⚔️ Chờ quái trạm [%d/%d]...", s_patrolStationIdx + 1, numWps];
                     break;
                 }
 
