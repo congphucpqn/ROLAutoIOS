@@ -1542,13 +1542,27 @@ static bool dkBuildNeedsShopOrQuestZen(void *login, ROLSettings *cfg) {
     return needsShopItem && gold < 180000;
 }
 
+static int s_dropFilterMuItemOffset = -1; // 0 = arg chính là MuItem, >0 = offset trường MuItem trong GroundDrop/DropEntry
+
+static inline void *extractMuItemFromDropFilterArg(void *arg) {
+    if ((uintptr_t)arg < 0x100000000) return nullptr;
+    if (isValidMuItemObject(arg)) return arg;
+    if (s_dropFilterMuItemOffset > 0) {
+        try {
+            void *inner = *(void **)((uintptr_t)arg + (size_t)s_dropFilterMuItemOffset);
+            if (isValidMuItemObject(inner)) return inner;
+        } catch (...) {}
+    }
+    return nullptr;
+}
+
 static bool (*orig_DkHelperDropFilter)(void *, void *, const void *) = nullptr;
 static void (*orig_DkHelperTryLoot)(void *, const void *) = nullptr;
 
 static void hook_DkHelperTryLoot(void *self, const void *method) {
     ROLSettings *cfg = [ROLSettings shared];
     uintptr_t helper = (self && g_offset_helperConfig) ? *(uintptr_t *)((uintptr_t)self + g_offset_helperConfig) : 0;
-    if (!cfg.isBotRunning || !isDkAutoBuild(cfg) || helper < 0x100000000 ||
+    if (!cfg.isBotRunning || helper < 0x100000000 ||
         !g_off_hlp_pickSelected || !g_off_hlp_pickNear) {
         if (orig_DkHelperTryLoot) orig_DkHelperTryLoot(self, method);
         return;
@@ -1556,13 +1570,24 @@ static void hook_DkHelperTryLoot(void *self, const void *method) {
 
     auto *nearby = (uint8_t *)(helper + g_off_hlp_pickNear);
     auto *selected = (uint8_t *)(helper + g_off_hlp_pickSelected);
+    auto *jewels = g_off_hlp_pickJewels ? (uint8_t *)(helper + g_off_hlp_pickJewels) : nullptr;
+    auto *exc = g_off_hlp_pickExcellent ? (uint8_t *)(helper + g_off_hlp_pickExcellent) : nullptr;
+    auto *anc = g_off_hlp_pickAncient ? (uint8_t *)(helper + g_off_hlp_pickAncient) : nullptr;
     auto *money = g_off_hlp_pickMoney ? (uint8_t *)(helper + g_off_hlp_pickMoney) : nullptr;
-    uint8_t savedNearby = *nearby, savedSelected = *selected, savedMoney = money ? *money : 0;
+    uint8_t savedNearby = *nearby, savedSelected = *selected;
+    uint8_t savedJewels = jewels ? *jewels : 0;
+    uint8_t savedExc = exc ? *exc : 0;
+    uint8_t savedAnc = anc ? *anc : 0;
+    uint8_t savedMoney = money ? *money : 0;
     *nearby = 0;
     *selected = 1;
+    if (jewels) *jewels = cfg.lootJewels ? 1 : 0;
+    if (exc) *exc = cfg.lootExcellent ? 1 : 0;
+    if (anc) *anc = cfg.lootAncient ? 1 : 0;
     try {
         @try {
-            if (money && (cfg.lootZen || savedNearby || dkBuildNeedsShopOrQuestZen(getLoginClient(self), cfg))) {
+            bool dkNeedZen = isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(getLoginClient(self), cfg);
+            if (money && (cfg.lootZen || savedNearby || dkNeedZen)) {
                 *money = 1;
             }
             if (orig_DkHelperTryLoot) orig_DkHelperTryLoot(self, method);
@@ -1570,53 +1595,103 @@ static void hook_DkHelperTryLoot(void *self, const void *method) {
     } catch (...) {}
     *nearby = savedNearby;
     *selected = savedSelected;
+    if (jewels) *jewels = savedJewels;
+    if (exc) *exc = savedExc;
+    if (anc) *anc = savedAnc;
     if (money) *money = savedMoney;
 }
 
-static bool hook_DkHelperDropFilter(void *self, void *item, const void *method) {
+static bool hook_DkHelperDropFilter(void *self, void *arg, const void *method) {
     try {
         @try {
             ROLSettings *cfg = [ROLSettings shared];
-            if (cfg.isBotRunning && isDkAutoBuild(cfg) && isValidMuItemObject(item)) {
+            void *item = extractMuItemFromDropFilterArg(arg);
+            if (cfg.isBotRunning && item) {
                 int type = *(int16_t *)((uintptr_t)item + 0x10);
+                int cat = (type >= 0) ? (type / 512) : -1;
+                int sub = (type >= 0) ? (type % 512) : -1;
                 void *login = getLoginClient(self);
-                // Satan: loot unlimited.
-                if (type == 13 * 512 + 1) return true;
-                DkInventory inventory(login, cfg);
-                // Horn of Uniria: loot and maintain up to 5 total (bag + Personal Shop).
-                if (type == 13 * 512 + 2) {
-                    return inventory.items && (countDkBuildBagItem(inventory, type) + countDkPShopItem(login, type, false)) < 5;
+
+                // 1. ĐỒ XỊN TOÀN CỤC (ÁP DỤNG MỌI CLASS: JEWELS, EXC, ANCIENT, RING +OPT, PENDANT +OPT, QUEST, ĐỒ QUÝ):
+                // - Jewels (Bless, Soul, Life, Creation, Chaos, Harmony, Gemstone, Guardian, Refining, Box of Kundun, Lông vũ, Cụm ngọc)
+                if (cfg.lootJewels) {
+                    if ((cat == 14 && (sub == 11 || sub == 12 || sub == 13 || sub == 14 || sub == 16 || sub == 22 ||
+                                       sub == 31 || (sub >= 41 && sub <= 44))) ||
+                        (cat == 12 && (sub == 14 || sub == 15 || sub == 30 || sub == 31))) {
+                        return true;
+                    }
                 }
-                // Orb of Impale (12:13) and Orb of Death Stab (12:19): loot if unlearned and not already in bag.
-                if (type == 12 * 512 + 13 || type == 12 * 512 + 19) {
-                    return isUnlearnedOrbWantedByHero(self, login, 12, type % 512, nil, cfg, -1, nullptr);
+                // - Excellent & Ancient
+                uint8_t excFlags = MuItem_GetExcellentFlags ? MuItem_GetExcellentFlags(item) : 0;
+                bool isAncient = (MuItem_GetIsAncient && MuItem_GetIsAncient(item)) ||
+                                 (MuItem_GetSetOption && MuItem_GetSetOption(item) != 0);
+                if (cfg.lootExcellent && excFlags != 0) return true;
+                if (cfg.lootAncient && isAncient) return true;
+
+                // - Ring +Option & Pendant +Option (bỏ qua Wizard's Ring 13:20 & Ring NV 13:10)
+                if (cat == 13 && (sub == 8 || sub == 9 || sub == 12 || sub == 13 ||
+                                  (sub >= 21 && sub <= 28) || sub == 38 || sub == 39)) {
+                    int opt3 = MuItem_GetOption3 ? MuItem_GetOption3(item) : (*(uint8_t *)((uintptr_t)item + 0x12) & 0x03);
+                    if (opt3 > 0 || excFlags != 0 || isAncient) {
+                        return true;
+                    }
                 }
-                // Class evolution quest items: Scroll of Emperor (14:23), Broken Sword (14:24).
-                if (type == 14 * 512 + 23 || type == 14 * 512 + 24) {
-                    if (isHeroClassEvolved(s_lastKnownHeroClass)) return false;
-                    if (type == 14 * 512 + 23 && s_q150Phase >= 2) return false;
-                    return inventory.items && !countDkBuildBagItem(inventory, type);
+
+                // - Cánh / Áo choàng / Sói tinh / Chiến mã / Linh hồn / Vật phẩm Realm/Star
+                if ((cat == 12 && ((sub >= 0 && sub <= 6) || (sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53))) ||
+                    (cat == 13 && (sub == 14 || sub == 15 || sub == 30 || sub == 31 || sub == 37 || (sub >= 64 && sub <= 70)))) {
+                    return true;
                 }
-                // Better DK weapons & armor (compare against best of equipped + bag so we don't hoard duplicates).
-                if (inventory.items && type >= 0 && (type < 4 * 512 || (type >= 7 * 512 && type < 12 * 512))) {
-                    DkGear drop = readDkGear(item);
-                    if (inventory.canPlan(drop)) {
-                        DkOwnedGearSummary owned(inventory);
-                        if (drop.kriss() && owned.wantsGroup(0)) return true;
-                        if (drop.mainWeapon() && isBetterDkWeapon(drop, owned.bestWeapon) &&
-                            (drop.tier != DkWeaponTier::Starter || drop.excellent || inventory.canEquip(drop))) {
-                            return true;
+                NSString *dropDispName = getItemDisplayName(item);
+                if (dropDispName.length > 0 && isRealmOrStarItemName(dropDispName, (int16_t)type)) {
+                    return true;
+                }
+
+                // - Vật phẩm nhiệm vụ chuyển chức Q150 (mọi class: Scroll of Emperor 14:23, Broken Sword 14:24, Tear of Elf 14:25, Soul of Wizard 14:26)
+                if (cat == 14 && (sub == 23 || sub == 24 || sub == 25 || sub == 26)) {
+                    if (!isHeroClassEvolved(s_lastKnownHeroClass)) {
+                        DkInventory qInv(login, cfg);
+                        if (qInv.items && countDkBuildBagItem(qInv, type) == 0) {
+                            if (sub == 23 && s_q150Phase < 2) return true;
+                            int myQSub = isHeroDarkKnightClass(cfg) ? 24 : (isHeroElfClass(cfg) ? 25 : 26);
+                            if (sub == myQSub) return true;
                         }
-                        int part = drop.category() - 7;
-                        if (part >= 0 && part < 5 && isBetterDkArmor(drop, owned.bestArmor[part])) {
-                            return true;
+                    }
+                }
+
+                // 2. ĐỒ BUILD DK (Lv 1–160): Satan không giới hạn, Uniria tối đa 5, Orb Impale/Death Stab, Vũ khí & Giáp nâng cấp DK
+                if (isDkAutoBuild(cfg)) {
+                    if (type == 13 * 512 + 1) return true; // Satan: nhặt không giới hạn
+                    DkInventory inventory(login, cfg);
+                    if (type == 13 * 512 + 2) {
+                        // Horn of Uniria: nhặt tối đa 5 con (tính cả túi + Shop cá nhân)
+                        return inventory.items && (countDkBuildBagItem(inventory, type) + countDkPShopItem(login, type, false)) < 5;
+                    }
+                    if (type == 12 * 512 + 13 || type == 12 * 512 + 19) {
+                        // Orb of Impale (12:13) & Orb of Death Stab (12:19): nhặt nếu chưa học & chưa có trong túi
+                        return isUnlearnedOrbWantedByHero(self, login, 12, sub, nil, cfg, -1, nullptr);
+                    }
+                    // Vũ khí & Giáp phù hợp class DK (mạnh hơn đồ đang mặc & đang có trong túi)
+                    if (inventory.items && type >= 0 && (type < 4 * 512 || (type >= 7 * 512 && type < 12 * 512))) {
+                        DkGear drop = readDkGear(item);
+                        if (inventory.canPlan(drop)) {
+                            DkOwnedGearSummary owned(inventory);
+                            if (drop.kriss() && owned.wantsGroup(0)) return true;
+                            if (drop.mainWeapon() && isBetterDkWeapon(drop, owned.bestWeapon) &&
+                                (drop.tier != DkWeaponTier::Starter || drop.excellent || inventory.canEquip(drop))) {
+                                return true;
+                            }
+                            int part = drop.category() - 7;
+                            if (part >= 0 && part < 5 && isBetterDkArmor(drop, owned.bestArmor[part])) {
+                                return true;
+                            }
                         }
                     }
                 }
             }
         } @catch (id ex) {}
     } catch (...) {}
-    return orig_DkHelperDropFilter ? orig_DkHelperDropFilter(self, item, method) : false;
+    return orig_DkHelperDropFilter ? orig_DkHelperDropFilter(self, arg, method) : false;
 }
 
 static bool keepDkBuildGear(void *login, ROLSettings *cfg, void *packet, int selfBagSlot = -1) {

@@ -8942,9 +8942,7 @@ static void invalidateOwnedSkillScan(void) {
 }
 
 static void syncFarmerHelperMainSkill(void *bootstrap, ROLSettings *cfg) {
-    bool dkBuild = isDkAutoBuild(cfg);
     if (!bootstrap || !s_inGameWorldActive || !cfg.isFarmer ||
-        (!dkBuild && cfg.heroLevel > 0 && cfg.heroLevel < 20) ||
         !g_offset_helperConfig || !g_off_hlp_skillBasicId || !GameBootstrap_SkillIndexOf) return;
 
     NSTimeInterval now = CACurrentMediaTime();
@@ -20589,10 +20587,15 @@ static bool checkNeedsSupplies(void *self, ROLSettings *cfg) {
     countBagGridFreeInfo(login, (int)cfg.heroLevel, &gridFreeCells, NULL, NULL, NULL);
     if (gridFreeCells >= 0 && gridFreeCells < emptyCount) emptyCount = gridFreeCells;
 
-    // Tôn trọng tuyệt đối lựa chọn tick mua HP / MP / Tên của người dùng:
-    // Bất cứ khi nào đã tick mua HP hoặc MP mà túi hết (<= 0) -> về mua ngay!
+    // Tôn trọng lựa chọn tick mua HP / MP / Tên của người dùng:
+    // - Level 1–19: chưa mua Mana vội, ưu tiên dồn Zen mua đồ đạc & vũ khí khởi đầu (giữ nguyên tick buyMp của user để tự bật từ Lv 20+).
+    // - Level 1–19 DK: nếu đang đủ Zen ghé Shop mua vũ khí/giáp nâng cấp -> ưu tiên đồ đạc & vũ khí trước khi mua bình!
+    bool deferMpEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20);
+    if (deferMpEarlyLv && isDkAutoBuild(cfg) && shouldVisitClassGearShop(self, cfg, now)) {
+        return false;
+    }
     bool usingBow = isHeroUsingBow(self);
-    BOOL needMp = (cfg.buyMp && mpCount <= 0);
+    BOOL needMp = (!deferMpEarlyLv && cfg.buyMp && mpCount <= 0);
     BOOL needHp = (cfg.buyHp && hpCount <= 0);
     BOOL needArrows = (cfg.buyArrows && usingBow && arrowCount <= 0);
     // Guard chống đầy rương mất Ngọc/Đồ Exc 2x3/2x4 qua đêm:
@@ -20663,8 +20666,13 @@ static bool checkNeedsSuppliesInTown(void *self, ROLSettings *cfg) {
         if (!byteObj || (uintptr_t)byteObj < 0x100000000 || getItemTypeFromByteObj(byteObj) < 0) emptyCount++;
     }
     
-    // ĐANG Ở LÀNG: MUA ĐỦ TIẾP TẾ THEO ĐÚNG CÁC MỤC NGƯỜI DÙNG ĐÃ TICK CHỌN TRƯỚC KHI RA BÃI
-    BOOL needMp = (cfg.buyMp && (mpCount <= 0 || mpCount < MAX(1, targetMp / 2)));
+    // ĐANG Ở LÀNG: MUA ĐỦ TIẾP TẾ THEO CÁC MỤC NGƯỜI DÙNG ĐÃ TICK CHỌN TRƯỚC KHI RA BÃI
+    // Level 1–19: chưa mua Mana vội, ưu tiên dồn Zen mua đồ đạc & vũ khí khởi đầu!
+    bool deferMpEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20);
+    if (deferMpEarlyLv && isDkAutoBuild(cfg) && shouldVisitClassGearShop(self, cfg, now)) {
+        return false;
+    }
+    BOOL needMp = (!deferMpEarlyLv && cfg.buyMp && (mpCount <= 0 || mpCount < MAX(1, targetMp / 2)));
     BOOL needHp = (cfg.buyHp && (hpCount <= 0 || hpCount < MAX(1, targetHp / 2)));
     bool usingBow = isHeroUsingBow(self);
     BOOL needArrows = (cfg.buyArrows && usingBow && arrowCount <= 0);
@@ -22196,38 +22204,46 @@ static inline void setAutoAttackTarget(void *self, int targetKey, bool lock) {
 static void ensureHelperRunning(void *self) {
     if (!self || !s_inGameWorldActive) return;
     
-    // Luôn bật MU Helper gốc của game trong suốt quá trình train (auto)
+    // Luôn bật MU Helper gốc của game ngay từ Level 1 trong suốt quá trình train (auto)
     ROLSettings *cfg = [ROLSettings shared];
     if (cfg && !cfg.enableMuHelper) {
         cfg.enableMuHelper = YES;
     }
-    // MU Helper trong game Realm of Legends mở khóa từ cấp 20 trở lên:
-    if (cfg && cfg.heroLevel > 0 && cfg.heroLevel < 20) {
-        return;
-    }
     
     syncFarmerHelperMainSkill(self, cfg);
+    if (g_offset_helperConfig) {
+        void *helper = *(void **)((uintptr_t)self + g_offset_helperConfig);
+        if ((uintptr_t)helper >= 0x100000000) {
+            if (g_off_hlp_attackOn) *(uint8_t *)((uintptr_t)helper + g_off_hlp_attackOn) = 1;
+            if (g_off_hlp_pickSelected) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickSelected) = 1;
+            if (g_off_hlp_pickJewels) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickJewels) = cfg.lootJewels ? 1 : 0;
+            if (g_off_hlp_pickExcellent) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickExcellent) = cfg.lootExcellent ? 1 : 0;
+            if (g_off_hlp_pickAncient) *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickAncient) = cfg.lootAncient ? 1 : 0;
+            if (g_off_hlp_pickMoney) {
+                bool needZenNow = cfg.lootZen || (isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(getLoginClient(self), cfg));
+                *(uint8_t *)((uintptr_t)helper + g_off_hlp_pickMoney) = needZenNow ? 1 : 0;
+            }
+        }
+    }
     if (!isHelperActive(self)) {
         static NSTimeInterval s_lastHelperStartAttempt = 0;
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
         if (now - s_lastHelperStartAttempt < 1.0) return; // Debounce 1.0s tránh spam StartHelper liên tục
         s_lastHelperStartAttempt = now;
         
-        if (g_offset_helperConfig && g_off_hlp_attackOn) {
-            void *helper = *(void **)((uintptr_t)self + g_offset_helperConfig);
-            if ((uintptr_t)helper >= 0x100000000) {
-                *(uint8_t *)((uintptr_t)helper + g_off_hlp_attackOn) = 1;
+        ROL_Log(@"[ROL MU Helper] Starting native helper (Lv%ld).", (long)(cfg ? cfg.heroLevel : 0));
+        try {
+            @try {
+                if (GameBootstrap_StartHelper) {
+                    GameBootstrap_StartHelper(self);
+                } else if (GameBootstrap_ToggleHelperKey) {
+                    GameBootstrap_ToggleHelperKey(self);
+                }
+            } @catch (id ex) {
+                ROL_Log(@"[ROLAuto Helper] Exception activating helper: %@", ex);
             }
-        }
-        ROL_Log(@"[ROL MU Helper] Starting native helper.");
-        @try {
-            if (GameBootstrap_StartHelper) {
-                GameBootstrap_StartHelper(self);
-            } else if (GameBootstrap_ToggleHelperKey) {
-                GameBootstrap_ToggleHelperKey(self);
-            }
-        } @catch (id ex) {
-            ROL_Log(@"[ROLAuto Helper] Exception activating helper: %@", ex);
+        } catch (...) {
+            ROL_Log(@"[ROLAuto Helper] C++/IL2CPP exception activating helper (ignored).");
         }
     }
 }
@@ -23870,6 +23886,14 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         pop.sourceRect = sourceView.bounds;
     }
     [topVC presentViewController:alert animated:YES completion:nil];
+}
+
+static inline bool isQ150HuntPriorityActive(ROLSettings *cfg) {
+    if (!cfg || cfg.heroLevel < 150) return false;
+    if (!shouldAutoQuest150ForHero(cfg)) return false;
+    if (isHeroClassEvolved(s_lastKnownHeroClass)) return false;
+    restoreQ150PhaseIfNeeded(cfg.characterName);
+    return (s_q150Phase >= 1 && s_q150Phase <= 2);
 }
 
 #include "ROLRouteSystem.h"
@@ -30553,8 +30577,9 @@ static void hook_GameBootstrap_Update(void *self) {
                                        g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
                                        g_botState == ROLBotStateDoingPostQuestTrade || g_botState == ROLBotStateBrowsingLorenciaPShops);
         bool manualMapHoldActive = (s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil);
+        bool q150PriorityNow = isQ150HuntPriorityActive(cfg);
         bool handledByCustomRouteMode = false;
-        if (!s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isBotRunning && cfg.heroLevel > 0) {
+        if (!q150PriorityNow && !s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isBotRunning && cfg.heroLevel > 0) {
             static NSTimeInterval s_lastRouteEnsureCheckAt = 0;
             static int s_lastRouteEnsureLv = -1;
             static BOOL s_lastRouteEnsureHandled = NO;
@@ -31437,6 +31462,13 @@ static void hook_GameBootstrap_Update(void *self) {
                     applyLevelPatrolPreset(cfg, -1);
                 }
             }
+            // Level 1–19 DK: ưu tiên ghé Shop mua đồ đạc & vũ khí khởi đầu trước khi mua bình tiếp tế!
+            if (cfg.heroLevel > 0 && cfg.heroLevel < 20 && isDkAutoBuild(cfg) &&
+                (curMapIdx == 0 || curMapIdx == 2) && shouldVisitClassGearShop(self, cfg, now)) {
+                ROL_Log(@"[ROLAuto Startup] ⚔️ DK Lv%ld ưu tiên mua vũ khí/giáp trước khi ra bãi!", (long)cfg.heroLevel);
+                beginGoingToClassGearShop(self, cfg, now, @"⚔️ Ưu tiên ghé Shop mua vũ khí & giáp khởi đầu...");
+                return;
+            }
             void *startupLogin = getLoginClient(self);
             int startupGold = (startupLogin && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(startupLogin) : 0;
             int curAmmoStartup = (cfg.buyArrows && isHeroUsingBow(self)) ? getRemainingArrowCount(self) : 999;
@@ -31448,8 +31480,8 @@ static void hook_GameBootstrap_Update(void *self) {
                 return;
             }
             
-            // Tiếp tế >= 50%: Phi thẳng ra bãi train! Helper tắt hoàn toàn để sải bước mượt mà không giật
-            ensureHelperStopped(self);
+            // Luôn bật MU Helper ngay khi xuất phát (kể cả Lv 1) để vừa đi vừa tự đánh quái & nhặt đồ
+            ensureHelperRunning(self);
             g_corridorStepIdx = -1;
             g_botState = ROLBotStateNavigatingToSpot;
         }
@@ -33542,9 +33574,7 @@ run_main_fsm:
                 }
 
                 ensureHelperRunning(self);
-                g_statusText = (cfg.heroLevel > 0 && cfg.heroLevel < 20)
-                    ? @"MU Helper chưa mở khóa (cần cấp 20)."
-                    : [NSString stringWithFormat:@"MU Helper tại bãi (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
+                g_statusText = [NSString stringWithFormat:@"MU Helper tại bãi (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
             } else if (cfg.combatMode == 1) {
                 // ==============================================================================
                 // CHẾ ĐỘ 1: TUẦN TRA & CHIẾN ĐẤU TRONG BÁN KÍNH QUANH BÃI (3, 6, 9, 12 Ô)
@@ -34912,7 +34942,8 @@ run_main_fsm:
                 bool deferExtraArrowsForGear = allowBuyArrowsNow && shouldDeferExtraArrowsForGearShop(g_bootstrapInstance, cfg, currentArrows, targetArrowQty, curGold, now);
                 bool bagNeeds2x3Headroom = (currentArrows >= 18 && login && findEmpty2x3BagSlot(login, 0) < 0);
                 bool needMinArrowsFirst = (allowBuyArrowsNow && currentArrows < minSafeArrows && !s_arrowFullThisVisit);
-                bool needMpNow = (cfg.buyMp && currentMp < targetMpQty && !s_mpFullThisVisit);
+                bool deferMpBuyEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20);
+                bool needMpNow = (!deferMpBuyEarlyLv && cfg.buyMp && currentMp < targetMpQty && !s_mpFullThisVisit);
                 bool needHpNow = (cfg.buyHp && currentHp < targetHpQty && !s_hpFullThisVisit);
                 bool needMoreArrowsNow = (!deferExtraArrowsForGear && !bagNeeds2x3Headroom && allowBuyArrowsNow && currentArrows < targetArrowQty && !s_arrowFullThisVisit);
 
@@ -38853,7 +38884,7 @@ static BOOL setup_game_hooks() {
     
     const MethodInfo *dkDropFilter = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperDropPassesFilter", 1);
     if (dkDropFilter && !orig_DkHelperDropFilter) {
-        bool dropParamIsMuItem = false;
+        s_dropFilterMuItemOffset = -1;
         const char *dropParamTypeName = "(unknown)";
         if (p_il2cpp_method_get_param && p_il2cpp_type_get_name) {
             const void *pt = p_il2cpp_method_get_param(dkDropFilter, 0);
@@ -38862,21 +38893,42 @@ static BOOL setup_game_hooks() {
                 if (tn) {
                     dropParamTypeName = tn;
                     if (strstr(tn, "MuItem") != NULL && strchr(tn, '&') == NULL) {
-                        dropParamIsMuItem = true;
+                        s_dropFilterMuItemOffset = 0; // Tham số là MuItem trực tiếp
+                    } else if (strchr(tn, '&') == NULL) {
+                        // Tham số có thể là lớp bao bọc (VD: GroundDrop / DropEntry) chứa 1 trường MuItem -> tự tìm offset trường MuItem!
+                        typedef Il2CppClass *(*il2cpp_class_from_type_fn)(const void *);
+                        il2cpp_class_from_type_fn p_class_from_type = (il2cpp_class_from_type_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_from_type");
+                        Il2CppClass *paramCls = p_class_from_type ? p_class_from_type(pt) : NULL;
+                        bool paramIsVal = (paramCls && p_il2cpp_class_is_valuetype) ? p_il2cpp_class_is_valuetype(paramCls) : true;
+                        if (paramCls && !paramIsVal && p_il2cpp_class_get_fields && p_il2cpp_field_get_type && p_il2cpp_field_get_offset) {
+                            void *fIter = NULL;
+                            FieldInfo *fld = NULL;
+                            while ((fld = p_il2cpp_class_get_fields(paramCls, &fIter)) != NULL) {
+                                const void *ft = p_il2cpp_field_get_type(fld);
+                                const char *ftn = ft ? p_il2cpp_type_get_name(ft) : NULL;
+                                if (ftn && strstr(ftn, "MuItem") != NULL) {
+                                    size_t off = p_il2cpp_field_get_offset(fld);
+                                    if (off >= 0x10 && off < 0x200) {
+                                        s_dropFilterMuItemOffset = (int)off;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        if (dropParamIsMuItem) {
+        if (s_dropFilterMuItemOffset >= 0) {
             ROL_SafeHook(*(void **)dkDropFilter, (void *)hook_DkHelperDropFilter,
                          (void **)&orig_DkHelperDropFilter, "GameBootstrap.HelperDropPassesFilter");
-            ROL_Log(@"[ROLAuto] Hooked HelperDropPassesFilter (param0=%s)", dropParamTypeName);
+            ROL_Log(@"[ROLAuto] ✅ Hooked HelperDropPassesFilter (param0=%s, muItemOffset=0x%x)", dropParamTypeName, s_dropFilterMuItemOffset);
         } else {
-            ROL_Log(@"[ROLAuto] ⚠️ Skipped HelperDropPassesFilter hook for stability (param0=%s != MuItem)", dropParamTypeName);
+            ROL_Log(@"[ROLAuto] ⚠️ Skipped HelperDropPassesFilter hook (param0=%s, no MuItem ref field)", dropParamTypeName);
         }
     }
     const MethodInfo *dkTryLoot = p_il2cpp_class_get_method_from_name(bootstrapClass, "HelperTryLoot", 0);
-    if (dkTryLoot && orig_DkHelperDropFilter && !orig_DkHelperTryLoot) {
+    if (dkTryLoot && !orig_DkHelperTryLoot) {
         ROL_SafeHook(*(void **)dkTryLoot, (void *)hook_DkHelperTryLoot,
                      (void **)&orig_DkHelperTryLoot, "GameBootstrap.HelperTryLoot");
     }
