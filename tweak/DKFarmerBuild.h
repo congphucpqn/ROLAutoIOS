@@ -14,10 +14,6 @@ enum class DkWeaponTier {
 
 static Il2CppClass *(*s_dkObjGetClass)(void *) = nullptr;
 
-static bool rolIsHeroTwoHandedPath(ROLSettings *cfg);
-static bool rolEvaluateDkImpalePreferred(void *self, void *login, ROLSettings *cfg);
-static bool rolWantsGroundDropForAllClasses(void *self, void *login, ROLSettings *cfg, void *muItem, int type);
-
 static inline bool isValidMuItemObject(void *ptr) {
     if ((uintptr_t)ptr < 0x100000000 || s_muItemIsValueType || !s_itemClass) return false;
     if (!s_dkObjGetClass) {
@@ -341,16 +337,16 @@ static DkGear probeDkProgressionWeapon(void *templateByteObj, DkWeaponTier tier)
     return s_cached[idx];
 }
 
-static bool isBetterDkWeapon(const DkGear &candidate, const DkGear &current, bool preferTwoHands = false) {
+static bool isBetterDkWeapon(const DkGear &candidate, const DkGear &current) {
     if (!candidate.mainWeapon()) return false;
     if (!current.mainWeapon()) return true;
     // Always follow the weapon upgrade path: Starter < Serpent Spear < Great Scythe < Bill of Balrog < Crystal Morning Star < Crystal Sword.
     if (candidate.tier != current.tier) return candidate.tier > current.tier;
     // Within the same tier: never replace Excellent with normal.
     if (current.excellent && !candidate.excellent) return false;
-    // Starter tier: respect character's random weapon path (1H + Kriss vs 2H).
+    // Starter tier: prioritize 1H sword + Skill (for offhand Kriss); fallback to 2H + Skill only when no 1H is available.
     if (candidate.tier == DkWeaponTier::Starter && candidate.twoHands != current.twoHands) {
-        return preferTwoHands ? candidate.twoHands : !candidate.twoHands;
+        return !candidate.twoHands;
     }
     if (candidate.excellent && !current.excellent) {
         if (candidate.tier != DkWeaponTier::Starter) return true;
@@ -590,13 +586,9 @@ static void manageDkBuildPetsAndPShop(void *self, void *login, ROLSettings *cfg,
     bool knowsImpale = (GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 47) >= 0);
     bool knowsDeathStab = (GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 43) >= 0);
 
-    // iOS Crash Guard: Casting Impale (47) while mounted on Horn of Uniria crashes the iOS Unity client!
-    // Never mount Horn of Uniria automatically; always use Satan + Weapon Skill / Twisting Slash / Death Stab.
-    (void)uniriaAllowedMap;
-    (void)hasImpaleWeapon;
-    (void)knowsImpale;
-    (void)knowsDeathStab;
-    bool wantsUniria = false;
+    // Ride Uniria ONLY when ready for Impale (allowed map + Spear + learned Impale + not yet on Death Stab).
+    // Otherwise use Satan!
+    bool wantsUniria = uniriaAllowedMap && hasImpaleWeapon && knowsImpale && !knowsDeathStab;
 
     // Scan main bag & Personal Shop for active Uniria (13:2) and Satan (13:1).
     int bagUniriaCount = 0, bagSatanCount = 0;
@@ -740,38 +732,40 @@ static void manageDkBuildPetsAndPShop(void *self, void *login, ROLSettings *cfg,
 }
 
 static bool isDkImpaleReady(void *self, const DkInventory &inventory, const DkGear &main) {
-    // Disabled on iOS: Impale (47) while mounted on Horn of Uniria crashes the iOS client.
-    (void)self;
-    (void)inventory;
-    (void)main;
-    return false;
+    if (!self || !GameBootstrap_SkillIndexOf) return false;
+    if (GameBootstrap_SkillIndexOf(self, 47) < 0) return false; // Must have learned Impale
+    if (!main.mainWeapon() || !main.spear()) return false;      // Impale requires a Spear (Serpent Spear / Great Scythe / Bill of Balrog)
+    if (!isDkUniriaAllowed(self)) return false;
+    void *pet = inventory.items ? inventory.items[8] : nullptr;
+    bool mountedUniria = (uintptr_t)pet >= 0x100000000 &&
+                         getItemTypeFromByteObj(pet) == 13 * 512 + 2 &&
+                         ((const uint8_t *)pet)[0x22] > 0;
+    if (!mountedUniria) return false;
+    void *login = getLoginClient(self);
+    if ((uintptr_t)login >= 0x100000000 && g_offset_login_curMp > 0 && g_offset_login_maxMp > 0) {
+        int curMp = *(int32_t *)((uintptr_t)login + g_offset_login_curMp);
+        int maxMp = *(int32_t *)((uintptr_t)login + g_offset_login_maxMp);
+        if (maxMp >= 8 && curMp < 8) return false;
+    }
+    return getHeroMpPercent() > 0.0f;
 }
 
 static int dkHelperBuildSkill(void *self, ROLSettings *cfg) {
     auto knows = [self](int skill) { return skill > 0 && GameBootstrap_SkillIndexOf(self, skill) >= 0; };
     // Goal: once Death Stab (43) is learned, switch to Death Stab immediately.
     if (knows(43)) return 43;
-    // Secondary AOE skill: Twisting Slash (41) if learned and hero has Mana (safe, never crashes like Impale 47).
-    if (knows(41)) {
-        void *login = getLoginClient(self);
-        bool hasMp = true;
-        if ((uintptr_t)login >= 0x100000000 && g_offset_login_curMp > 0 && g_offset_login_maxMp > 0) {
-            int curMp = *(int32_t *)((uintptr_t)login + g_offset_login_curMp);
-            int maxMp = *(int32_t *)((uintptr_t)login + g_offset_login_maxMp);
-            if (maxMp >= 12 && curMp < 10) hasMp = false;
-        }
-        if (hasMp && getHeroMpPercent() > 0.0f) return 41;
-    }
     DkInventory inventory(getLoginClient(self), cfg);
     if (!inventory.items) return 0;
     DkGear main = readDkGearPacket(inventory.items[0]);
-    // Safe fallback (NEVER Impale 47): use equipped weapon Skill + Satan!
+    // First priority combo: Uniria + Impale + Spear (Serpent Spear, and continues with Great Scythe / Bill of Balrog).
+    if (isDkImpaleReady(self, inventory, main)) return 47;
+    // Fallback when Impale cannot be used (early stage, no Uniria, no-Uniria map, or non-spear like Crystal Morning Star / Crystal Sword before Death Stab): use equipped weapon Skill.
     if (!main.mainWeapon()) {
         DkGear offhand = readDkGearPacket(inventory.items[1]);
         if (offhand.mainWeapon() || (offhand.kriss() && offhand.skill)) main = offhand;
     }
     if (!main.mainWeapon() && !(main.kriss() && main.skill)) return 0;
-    if (main.skillId != 47 && knows(main.skillId)) return main.skillId;
+    if (knows(main.skillId)) return main.skillId;
     for (int skill : {22, 23, 21, 20, 19, 56}) {
         if (knows(skill)) return skill;
     }
@@ -879,13 +873,12 @@ static bool equipDkBuildGear(void *login, ROLSettings *cfg, NSTimeInterval now, 
     int weaponSlot = -1, krissSlot = -1, armorSlot[5] = {-1, -1, -1, -1, -1};
     DkGear bestKriss = offhand.kriss() ? offhand : DkGear{};
     for (int slot = 2; slot <= 6; ++slot) bestArmor[slot - 2] = at(slot);
-    bool prefer2H = rolIsHeroTwoHandedPath(cfg);
     for (uint32_t slot = 1; slot < inventory.count; ++slot) {
         if (slot > 1 && slot < 12) continue;
         DkGear item = at(slot);
         if ((int)slot == rejectedSource && item.type == rejectedType && now < retryAt) continue;
         if (!inventory.canEquip(item)) continue;
-        if (isBetterDkWeapon(item, bestWeapon, prefer2H)) {
+        if (isBetterDkWeapon(item, bestWeapon)) {
             bestWeapon = item;
             weaponSlot = (int)slot;
         }
@@ -1144,11 +1137,10 @@ struct DkOwnedGearSummary {
         }
     }
 
-    bool prefer2H = false;
     bool wantsGroup(int group) const {
         if (group == 0) {
-            // Chỉ cần mua Kriss ở Hanzo khi đi nhánh 1H, chưa có Kriss, chưa vượt mốc Serpent Spear, chưa cầm vũ khí 2 tay hoặc vũ khí +6/Exc.
-            return !prefer2H && !hasKriss && !hasSerpentOrHigher && !hasHighMainWeapon && !(bestWeapon.mainWeapon() && bestWeapon.twoHands);
+            // Chỉ cần mua Kriss ở Hanzo khi chưa có Kriss, chưa vượt mốc Serpent Spear, chưa cầm vũ khí 2 tay hoặc vũ khí +6/Exc.
+            return !hasKriss && !hasSerpentOrHigher && !hasHighMainWeapon && !(bestWeapon.mainWeapon() && bestWeapon.twoHands);
         }
         if (group == 1) {
             return !hasSerpentOrHigher && !hasHighMainWeapon;
@@ -1167,7 +1159,7 @@ struct DkOwnedGearSummary {
         if (!wantsGroup(group)) return false;
         if (group == 0) return item.kriss();
         if (group == 1) return item.mainWeapon() && item.tier == DkWeaponTier::SerpentSpear;
-        if (group == 2) return isBetterDkWeapon(item, bestWeapon, prefer2H);
+        if (group == 2) return isBetterDkWeapon(item, bestWeapon);
         if (group >= 3 && group < kDkOfferCount) {
             int part = group - 3;
             return item.scale() && item.category() == 7 + part && isBetterDkArmor(item, bestArmor[part]);
@@ -1189,7 +1181,6 @@ static void scanAndSaveDkEquippedOnLogin(void *login, ROLSettings *cfg) {
     if (inventory.str <= 0 && inventory.agi <= 0 && cfg.heroLevel <= 0) return;
     syncDkShopBuildHero(cfg);
     DkOwnedGearSummary owned(inventory);
-    owned.prefer2H = rolIsHeroTwoHandedPath(cfg);
 
     s_dkEquippedScanDoneHero = [hero copy];
     NSMutableArray *eqTypes = [NSMutableArray arrayWithCapacity:7];
@@ -1269,7 +1260,7 @@ static bool selectBestShopPlans(const DkInventory &inventory, const DkOwnedGearS
             continue;
         }
         if (group == 2) {
-            if (isBetterDkWeapon(offer.gear, chosen[group], owned.prefer2H)) {
+            if (isBetterDkWeapon(offer.gear, chosen[group])) {
                 shopSlots[group] = offer.slot;
                 chosen[group] = offer.gear;
             }
@@ -1291,7 +1282,6 @@ static int pickDkBuildShop(void *login, ROLSettings *cfg, int map, int gold, NST
     if (!inventory.items) return -1;
     syncDkShopBuildHero(cfg);
     DkOwnedGearSummary owned(inventory);
-    owned.prefer2H = rolIsHeroTwoHandedPath(cfg);
 
     // Visit order: Hanzo (251, inside safezone) -> Herald (248, East Gate Scale) -> Alex (230, West Gate 63,131 Serpent Spear).
     static constexpr int kVisitOrder[3] = {0, 2, 1};
@@ -1374,7 +1364,6 @@ static void readDkBuildShop(void *login, ROLSettings *cfg, int npc, void **items
     }
 
     DkOwnedGearSummary owned(inventory);
-    owned.prefer2H = rolIsHeroTwoHandedPath(cfg);
     selectBestShopPlans(inventory, owned, catalog, gold, shopSlots);
     saveDkShopCatalogCache();
     ROL_Log(@"[ROL DK Farmer] Scanned NPC %d: %d relevant offers cached & persisted (gold=%d, STR=%d, AGI=%d).",
@@ -1410,7 +1399,6 @@ static bool findDkBuildStatTarget(const DkInventory &inventory, ROLSettings *cfg
     outUrgent = false;
     syncDkShopBuildHero(cfg);
     DkOwnedGearSummary owned(inventory);
-    owned.prefer2H = rolIsHeroTwoHandedPath(cfg);
     DkGear main = owned.equipped[0];
     DkGear offhand = owned.equipped[1];
 
@@ -1671,12 +1659,7 @@ static bool hook_DkHelperDropFilter(void *self, void *arg, const void *method) {
                     }
                 }
 
-                // 2. ĐỒ BUILD ĐA CLASS (ELF / DW / MG / DL / SUM: Skill Scrolls/Orbs + Vũ khí/Giáp/Khiên/Sách mạnh hơn)
-                if (!isDkAutoBuild(cfg) && rolWantsGroundDropForAllClasses(self, login, cfg, item, type)) {
-                    return true;
-                }
-
-                // 3. ĐỒ BUILD DK (Lv 1–160): Satan không giới hạn, Uniria tối đa 5, Orb Impale/Death Stab, Vũ khí & Giáp nâng cấp DK
+                // 2. ĐỒ BUILD DK (Lv 1–160): Satan không giới hạn, Uniria tối đa 5, Orb Impale/Death Stab, Vũ khí & Giáp nâng cấp DK
                 if (isDkAutoBuild(cfg)) {
                     if (type == 13 * 512 + 1) return true; // Satan: nhặt không giới hạn
                     DkInventory inventory(login, cfg);
@@ -1684,8 +1667,8 @@ static bool hook_DkHelperDropFilter(void *self, void *arg, const void *method) {
                         // Horn of Uniria: nhặt tối đa 5 con (tính cả túi + Shop cá nhân)
                         return inventory.items && (countDkBuildBagItem(inventory, type) + countDkPShopItem(login, type, false)) < 5;
                     }
-                    if (type == 12 * 512 + 7 || type == 12 * 512 + 19) {
-                        // Orb of Twisting Slash (12:7) & Orb of Death Stab (12:19) (skip Impale 12:13 due to iOS Impale crash!)
+                    if (type == 12 * 512 + 13 || type == 12 * 512 + 19) {
+                        // Orb of Impale (12:13) & Orb of Death Stab (12:19): nhặt nếu chưa học & chưa có trong túi
                         return isUnlearnedOrbWantedByHero(self, login, 12, sub, nil, cfg, -1, nullptr);
                     }
                     // Vũ khí & Giáp phù hợp class DK (mạnh hơn đồ đang mặc & đang có trong túi)

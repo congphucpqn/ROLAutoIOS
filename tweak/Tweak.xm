@@ -437,59 +437,49 @@ static inline bool isHelperRunning(void *self) {
 // File Logger for live debugging via SSH
 static char s_crashLogPath[512] = {0};
 
-static void rol_write_crash_fd(int fd, int sig, siginfo_t *info, void *uap) {
-    if (fd < 0) return;
-    uint64_t unityBase = 0;
-    uint64_t tweakBase = 0;
-    uint32_t imgCount = _dyld_image_count();
-    for (uint32_t i = 0; i < imgCount; i++) {
-        const char *iname = _dyld_get_image_name(i);
-        if (!iname) continue;
-        if (strstr(iname, "UnityFramework")) unityBase = (uint64_t)_dyld_get_image_header(i);
-        else if (strstr(iname, "ROLAutoPlay")) tweakBase = (uint64_t)_dyld_get_image_header(i);
-    }
-    ucontext_t *uc = (ucontext_t *)uap;
-    uint64_t pc = uc ? (uint64_t)uc->uc_mcontext->__ss.__pc : 0;
-    uint64_t lr = uc ? (uint64_t)uc->uc_mcontext->__ss.__lr : 0;
-    uint64_t sp = uc ? (uint64_t)uc->uc_mcontext->__ss.__sp : 0;
-    uint64_t fp = uc ? (uint64_t)uc->uc_mcontext->__ss.__fp : 0;
-    uint64_t x0 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[0] : 0;
-    uint64_t x1 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[1] : 0;
-    uint64_t x2 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[2] : 0;
-    uint64_t x4 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[4] : 0;
-    uint64_t faultAddr = info ? (uint64_t)info->si_addr : 0;
-    dprintf(fd,
-            "\n[ROLAuto CRASH] sig=%d code=%d fault=0x%llx pc=0x%llx (u+0x%llx / t+0x%llx) lr=0x%llx (u+0x%llx / t+0x%llx) sp=0x%llx fp=0x%llx x0=0x%llx x1=0x%llx x2=0x%llx x4=0x%llx unity=0x%llx tweak=0x%llx\n",
-            sig, info ? info->si_code : -1,
-            (unsigned long long)faultAddr,
-            (unsigned long long)pc,
-            (unsigned long long)(unityBase && pc >= unityBase ? pc - unityBase : 0),
-            (unsigned long long)(tweakBase && pc >= tweakBase ? pc - tweakBase : 0),
-            (unsigned long long)lr,
-            (unsigned long long)(unityBase && lr >= unityBase ? lr - unityBase : 0),
-            (unsigned long long)(tweakBase && lr >= tweakBase ? lr - tweakBase : 0),
-            (unsigned long long)sp, (unsigned long long)fp,
-            (unsigned long long)x0, (unsigned long long)x1, (unsigned long long)x2, (unsigned long long)x4,
-            (unsigned long long)unityBase, (unsigned long long)tweakBase);
-    void *frames[24];
-    int nframes = backtrace(frames, 24);
-    if (nframes > 0) {
-        backtrace_symbols_fd(frames, nframes, fd);
-    }
-}
-
 static void rol_crash_handler(int sig, siginfo_t *info, void *uap) {
     if (s_crashLogPath[0]) {
         int fd = open(s_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) {
-            rol_write_crash_fd(fd, sig, info, uap);
+            uint64_t unityBase = 0;
+            uint64_t tweakBase = 0;
+            uint32_t imgCount = _dyld_image_count();
+            for (uint32_t i = 0; i < imgCount; i++) {
+                const char *iname = _dyld_get_image_name(i);
+                if (!iname) continue;
+                if (strstr(iname, "UnityFramework")) unityBase = (uint64_t)_dyld_get_image_header(i);
+                else if (strstr(iname, "ROLAutoPlay")) tweakBase = (uint64_t)_dyld_get_image_header(i);
+            }
+            ucontext_t *uc = (ucontext_t *)uap;
+            uint64_t pc = uc ? (uint64_t)uc->uc_mcontext->__ss.__pc : 0;
+            uint64_t lr = uc ? (uint64_t)uc->uc_mcontext->__ss.__lr : 0;
+            uint64_t sp = uc ? (uint64_t)uc->uc_mcontext->__ss.__sp : 0;
+            uint64_t fp = uc ? (uint64_t)uc->uc_mcontext->__ss.__fp : 0;
+            uint64_t x0 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[0] : 0;
+            uint64_t x1 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[1] : 0;
+            uint64_t x2 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[2] : 0;
+            uint64_t x4 = uc ? (uint64_t)uc->uc_mcontext->__ss.__x[4] : 0;
+            uint64_t faultAddr = info ? (uint64_t)info->si_addr : 0;
+            dprintf(fd,
+                    "\n[ROLAuto CRASH] sig=%d code=%d fault=0x%llx pc=0x%llx (u+0x%llx / t+0x%llx) lr=0x%llx (u+0x%llx / t+0x%llx) sp=0x%llx fp=0x%llx x0=0x%llx x1=0x%llx x2=0x%llx x4=0x%llx unity=0x%llx tweak=0x%llx\n",
+                    sig, info ? info->si_code : -1,
+                    (unsigned long long)faultAddr,
+                    (unsigned long long)pc,
+                    (unsigned long long)(unityBase && pc >= unityBase ? pc - unityBase : 0),
+                    (unsigned long long)(tweakBase && pc >= tweakBase ? pc - tweakBase : 0),
+                    (unsigned long long)lr,
+                    (unsigned long long)(unityBase && lr >= unityBase ? lr - unityBase : 0),
+                    (unsigned long long)(tweakBase && lr >= tweakBase ? lr - tweakBase : 0),
+                    (unsigned long long)sp, (unsigned long long)fp,
+                    (unsigned long long)x0, (unsigned long long)x1, (unsigned long long)x2, (unsigned long long)x4,
+                    (unsigned long long)unityBase, (unsigned long long)tweakBase);
+            void *frames[24];
+            int nframes = backtrace(frames, 24);
+            if (nframes > 0) {
+                backtrace_symbols_fd(frames, nframes, fd);
+            }
             close(fd);
         }
-    }
-    int fdTmp = open("/private/var/tmp/rol_crash.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (fdTmp >= 0) {
-        rol_write_crash_fd(fdTmp, sig, info, uap);
-        close(fdTmp);
     }
     signal(sig, SIG_DFL);
     raise(sig);
@@ -1479,34 +1469,6 @@ static inline bool isHighLevelKeepUserServer(ROLSettings *cfg) {
     return isSuperVipAccount(cfg);
 }
 
-static NSString *getPersistentLastCharIdxPath() {
-    return [getContainerDocumentsPath() stringByAppendingPathComponent:@"rol_last_char_index.conf"];
-}
-
-static int loadPersistentLastCharIndex() {
-    NSArray<NSString *> *paths = @[
-        getPersistentLastCharIdxPath(),
-        @"/var/mobile/Library/Preferences/rol_last_char_index.conf",
-        @"/private/var/tmp/rol_last_char_index.conf"
-    ];
-    for (NSString *p in paths) {
-        NSString *c = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-        if (c.length > 0) {
-            int idx = [[c stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] intValue];
-            if (idx >= 0 && idx <= 4) return idx;
-        }
-    }
-    return 0;
-}
-
-static void savePersistentLastCharIndex(int idx) {
-    if (idx < 0 || idx > 4) return;
-    NSString *c = [NSString stringWithFormat:@"%d\n", idx];
-    [c writeToFile:getPersistentLastCharIdxPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    [c writeToFile:@"/var/mobile/Library/Preferences/rol_last_char_index.conf" atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    [c writeToFile:@"/private/var/tmp/rol_last_char_index.conf" atomically:YES encoding:NSUTF8StringEncoding error:nil];
-}
-
 static void updateStationaryProtection(ROLSettings *cfg) {
     if (!cfg) cfg = s_globalSettings;
     if (!cfg) return;
@@ -1696,7 +1658,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     BOOL userExplicitBuyMp = [defaults boolForKey:@"ROL_BuyMpExplicit"];
     BOOL userExplicitBuyArrows = [defaults boolForKey:@"ROL_BuyArrowsExplicit"];
     self.buyHp = [defaults objectForKey:@"ROL_BuyHp"] ? [defaults boolForKey:@"ROL_BuyHp"] : NO;
-    self.buyMp = [defaults objectForKey:@"ROL_BuyMp"] ? [defaults boolForKey:@"ROL_BuyMp"] : YES;
+    self.buyMp = [defaults objectForKey:@"ROL_BuyMp"] ? [defaults boolForKey:@"ROL_BuyMp"] : NO;
     self.buyArrows = [defaults objectForKey:@"ROL_BuyArrows"] ? [defaults boolForKey:@"ROL_BuyArrows"] : NO;
 
     NSData *supData = [NSData dataWithContentsOfFile:getPersistentSupplyConfigPath()];
@@ -3244,7 +3206,6 @@ static void hook_AppController_RestoreSignedIn(void *self) {
 
 static void hook_AppController_ConfirmCharacter(void *self, int index) {
     ROL_Log(@"[ROLAuto HOOK] >>> AppController.ConfirmCharacter CALLED! (self=%p, index=%d) <<<", self, index);
-    savePersistentLastCharIndex(index);
     if (orig_AppController_ConfirmCharacter) orig_AppController_ConfirmCharacter(self, index);
 }
 
@@ -4564,9 +4525,8 @@ static void hook_AppController_Update(void *self) {
             s_sessionBusyUntil = 0;
             s_sessionBusyRetryCount = 0;
             s_lastLoginStep = now;
-            int savedCharIdx = loadPersistentLastCharIndex();
-            ROL_Log(@"[ROLAuto AutoLogin] 👤 Đang chọn lại nhân vật đã lưu (ConfirmCharacter index %d, phase=%d, loginState=%d)...", savedCharIdx, phase, loginState);
-            AppController_ConfirmCharacter(self, savedCharIdx);
+            ROL_Log(@"[ROLAuto AutoLogin] 👤 Đang chọn nhân vật (ConfirmCharacter index 0, phase=%d, loginState=%d)...", phase, loginState);
+            AppController_ConfirmCharacter(self, 0);
             return;
         }
 
@@ -4603,7 +4563,7 @@ static void hook_AppController_Update(void *self) {
                         AppController_ConnectToConnectServer(self);
                     } else if (phase == 3 && (loginState == 10 || loginState == 11) && AppController_ConfirmCharacter) {
                         s_lastConfirmCharAttempt = now;
-                        AppController_ConfirmCharacter(self, loadPersistentLastCharIndex());
+                        AppController_ConfirmCharacter(self, 0);
                     } else if (AppController_BackToServerList) {
                         AppController_BackToServerList(self);
                     } else if (AppController_ConnectToConnectServer) {
@@ -8024,12 +7984,20 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
             // định kỳ khi đang render 3D (đặc biệt hiệu ứng cận chiến DK) dễ gây BIF0 page fault treo cứng Metal GPU!
             ROL_Log(@"[ROLAuto Smooth] 🧹 Chế độ an toàn 2GB/A9: Đã dọn NSURLCache (tránh ép GC/GPU mid-frame gây BIF0 fault)!");
         } else {
-            // Tránh gọi UnloadUnusedAssets khi đang render 3D (dễ giải phóng nhầm mesh/VFX đang dùng bởi thú cưỡi / skill Impale!).
+            static NSTimeInterval s_lastUnloadAssetsAt = 0;
+            NSTimeInterval nowTrim = [NSDate timeIntervalSinceReferenceDate];
+            bool allowHeavyUnload = !triggerDaemonSystemPurge && !bsOn && !isHeroActivelyTakingDamage() &&
+                                    (s_lastUnloadAssetsAt == 0 || (nowTrim - s_lastUnloadAssetsAt >= 1800.0));
             @try {
                 if (SystemGC_Collect) SystemGC_Collect();
+                if (allowHeavyUnload && UnityResources_UnloadUnusedAssets) {
+                    s_lastUnloadAssetsAt = nowTrim;
+                    UnityResources_UnloadUnusedAssets();
+                }
             } @catch (id ex) {}
             malloc_zone_pressure_relief(NULL, 0);
-            ROL_Log(@"[ROLAuto Smooth] 🧹 Đã Clear RAM game an toàn (NSURLCache + GC + malloc relief%s)!",
+            ROL_Log(@"[ROLAuto Smooth] 🧹 Đã Clear RAM game (NSURLCache + GC%s + malloc relief%s)!",
+                    allowHeavyUnload ? " + UnloadUnusedAssets" : "",
                     triggerDaemonSystemPurge ? " + System Apps/Bloat" : "");
         }
     }
@@ -8037,28 +8005,44 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
     if (!cfg || !cfg.ultraSmoothMode) return;
 
     @try {
-        // 1. Chỉ áp dụng các thiết lập QualitySettings AN TOÀN 100% đúng 1 lần mỗi phiên chạy:
-        //    TUYỆT ĐỐI KHÔNG gọi set_skinWeights(1), set_softParticles, set_lodBias, set_particleRaycastBudget,
-        //    hay Camera.set_useOcclusionCulling(true) trên BẤT KỲ thiết bị nào (kể cả máy >=3GB RAM) vì ép rebuild
-        //    skinned-mesh/particle pipeline trong Metal mid-game gây crash khi cưỡi thú (Horn of Uniria) hoặc dùng Impale!
+        // 1. Chỉ áp dụng QualitySettings ĐÚNG 1 LẦN mỗi phiên chạy.
+        // Trên máy 2GB/A9 (iPhone 6s): KHÔNG gọi set_skinWeights(1) hay set_globalTextureMipmapLimit(1) vì ép rebuild
+        // vertex/texture buffers trong Metal mid-game là nguyên nhân chính gây BIF0 page fault (đặc biệt với skill DK)!
+        // Dùng vSyncCount = 0 để targetFrameRate kiểm soát nhịp khung hình sạch, không kẹt triple-buffer Metal.
         if (!s_qualitySettingsAppliedOnce) {
             s_qualitySettingsAppliedOnce = true;
             if (UnityQualitySettings_set_vSyncCount) {
                 UnityQualitySettings_set_vSyncCount(0);
             }
             if (UnityQualitySettings_set_shadows) UnityQualitySettings_set_shadows(0);
+            if (UnityQualitySettings_set_softParticles) UnityQualitySettings_set_softParticles(false);
             if (UnityQualitySettings_set_antiAliasing) UnityQualitySettings_set_antiAliasing(0);
+            if (UnityQualitySettings_set_pixelLightCount) UnityQualitySettings_set_pixelLightCount(0);
+            if (UnityQualitySettings_set_anisotropicFiltering) UnityQualitySettings_set_anisotropicFiltering(0);
             if (UnityQualitySettings_set_realtimeReflectionProbes) UnityQualitySettings_set_realtimeReflectionProbes(false);
+            if (!g_isLegacyLowRamDevice && UnityQualitySettings_set_skinWeights) {
+                UnityQualitySettings_set_skinWeights(1);
+            }
+            if (g_isLegacyLowRamDevice) {
+                if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.70f);
+                if (UnityQualitySettings_set_particleRaycastBudget) UnityQualitySettings_set_particleRaycastBudget(4);
+            } else if (g_realPhysicalMemoryBytes > 0 && g_realPhysicalMemoryBytes <= 3300ULL * 1024ULL * 1024ULL) {
+                // Máy 3GB RAM (iPhone 7+/8+/X): giảm nhẹ LOD & particle budget để giữ dư RAM khi trade ở Noria đông người
+                if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.75f);
+                if (UnityQualitySettings_set_particleRaycastBudget) UnityQualitySettings_set_particleRaycastBudget(8);
+            }
 
             if (UnityCamera_get_main) {
                 void *mainCam = UnityCamera_get_main();
                 if (mainCam && (uintptr_t)mainCam > 0x100000000) {
                     if (UnityCamera_set_allowHDR) UnityCamera_set_allowHDR(mainCam, false);
                     if (UnityCamera_set_allowMSAA) UnityCamera_set_allowMSAA(mainCam, false);
+                    if (UnityCamera_set_useOcclusionCulling) UnityCamera_set_useOcclusionCulling(mainCam, true);
                 }
             }
-            ROL_Log(@"[ROLAuto Smooth] ⚙️ Đã khóa cấu hình đồ họa siêu mượt AN TOÀN 1 lần (legacy2GB=%d, vSync=0, skinMutate=0, safeVfx=1)!",
-                    (int)g_isLegacyLowRamDevice);
+            ROL_Log(@"[ROLAuto Smooth] ⚙️ Đã khóa cấu hình đồ họa nhẹ 1 lần (legacy2GB=%d, vSync=0, skinMutate=%d, lod=%.2f)!",
+                    (int)g_isLegacyLowRamDevice, (int)(!g_isLegacyLowRamDevice),
+                    g_isLegacyLowRamDevice ? 0.70f : 1.0f);
         }
 
         // 2. Khi tạm dừng Auto (!cfg.isBotRunning): trả ngay về 60 FPS để thao tác tay (Warp, nhặt đồ, di chuyển) mượt như game gốc;
@@ -8438,215 +8422,6 @@ static inline void clearBootstrapTargetLock(void *bootstrap) {
     if (g_offset_helperTarget > 0) *(int32_t *)((uintptr_t)bootstrap + g_offset_helperTarget) = -1;
 }
 
-// ==============================================================================
-// CHỐNG QUÁI LAG HIỂN THỊ (DESYNC / GHOST MONSTER GUARD - 100% TRÊN LUỒNG UNITY, ZERO SEND HOOKS):
-// - Theo dõi trực tiếp mục tiêu khóa hiện tại (_helperTarget/_pendingTarget) + trạng thái đang đánh (IsAttacking/_helperWasAttacking)
-// - Mỗi ~0.75s đánh liên tiếp vào CÙNG 1 quái sống tại cùng 1 chỗ = 1 lượt skill (reset ngay khi quái chết hoặc nhân vật di chuyển >= 2 ô)
-// - Mốc 6 lần skill chưa chết -> Dịch chuyển 3-4 ô nhử quái đuổi theo đồng bộ vị trí, rồi quay lại giết!
-// - Mốc 10 lần skill không chết -> Bỏ qua mục tiêu lag 20s & đổi ngay sang mục tiêu khác!
-// ==============================================================================
-struct ROLDesyncEntry {
-    int key;
-    double until;
-};
-static volatile double s_desyncUnityNow = 0.0;
-static ROLDesyncEntry s_desyncBlacklist[16] = {};
-static int s_desyncLastMap = -1;
-static int s_desyncTrackKey = -1;
-static int s_desyncHitCount = 0;
-static double s_desyncLastPulseAt = 0.0;
-static TileCoord s_desyncTrackHeroCoord = { 0, 0 };
-static bool s_desyncLureDoneForTrack = false;
-static bool s_desyncLureRequested = false;
-static int s_desyncLureMobKey = -1;
-static bool s_desyncLureActive = false;
-static TileCoord s_desyncLureTarget = { 0, 0 };
-static double s_desyncLureUntil = 0.0;
-static bool s_desyncNeedTargetSwitch = false;
-static int s_desyncSwitchFromKey = -1;
-
-static inline void rolResetDesyncGuardForMap(int curMap) {
-    if (curMap >= 0 && curMap != s_desyncLastMap) {
-        s_desyncLastMap = curMap;
-        memset(s_desyncBlacklist, 0, sizeof(s_desyncBlacklist));
-        s_desyncTrackKey = -1;
-        s_desyncHitCount = 0;
-        s_desyncLastPulseAt = 0.0;
-        s_desyncTrackHeroCoord = { 0, 0 };
-        s_desyncLureDoneForTrack = false;
-        s_desyncLureRequested = false;
-        s_desyncLureMobKey = -1;
-        s_desyncLureActive = false;
-        s_desyncNeedTargetSwitch = false;
-        s_desyncSwitchFromKey = -1;
-    }
-}
-
-static inline int rolGetLockedMonsterKey(void *bootstrap) {
-    if (!bootstrap || (uintptr_t)bootstrap < 0x100000000) return -1;
-    if (g_offset_helperTarget > 0) {
-        int hk = *(int32_t *)((uintptr_t)bootstrap + g_offset_helperTarget);
-        if (hk >= 0) return hk;
-    }
-    if (g_offset_pendingTarget > 0) {
-        int pk = *(int32_t *)((uintptr_t)bootstrap + g_offset_pendingTarget);
-        if (pk >= 0) return pk;
-    }
-    return -1;
-}
-
-static inline bool rolIsDesyncBlacklistedFast(int key) {
-    if (key < 0) return false;
-    double now = s_desyncUnityNow;
-    if (now <= 0.0) return false;
-    if (s_desyncLureActive && key == s_desyncLureMobKey && now < s_desyncLureUntil) {
-        return true;
-    }
-    for (int i = 0; i < 16; ++i) {
-        if (s_desyncBlacklist[i].key == key && s_desyncBlacklist[i].until > now) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static inline void rolEnqueueDesyncHitFast(int targetKey) {
-    (void)targetKey; // Unhooked legacy stub; live tracking runs on Unity thread in rolTickDesyncGuardOnUnityThread.
-}
-
-static inline void rolBlacklistDesyncTarget(int key, double now, double durationSec) {
-    if (key < 0) return;
-    int emptySlot = -1, oldestSlot = 0;
-    double oldestUntil = 1e18;
-    for (int i = 0; i < 16; ++i) {
-        if (s_desyncBlacklist[i].key == key) {
-            s_desyncBlacklist[i].until = now + durationSec;
-            return;
-        }
-        if (s_desyncBlacklist[i].until <= now && emptySlot < 0) {
-            emptySlot = i;
-        }
-        if (s_desyncBlacklist[i].until < oldestUntil) {
-            oldestUntil = s_desyncBlacklist[i].until;
-            oldestSlot = i;
-        }
-    }
-    int slot = (emptySlot >= 0) ? emptySlot : oldestSlot;
-    s_desyncBlacklist[slot].key = key;
-    s_desyncBlacklist[slot].until = now + durationSec;
-}
-
-static void rolTickDesyncGuardOnUnityThread(void *bootstrap, TileCoord heroCoord, double now) {
-    if (!bootstrap || (uintptr_t)bootstrap < 0x100000000 || s_desyncLureActive) return;
-    int targetKey = rolGetLockedMonsterKey(bootstrap);
-    if (targetKey < 0) {
-        if (s_desyncTrackKey >= 0 && (now - s_desyncLastPulseAt) > 2.5) {
-            s_desyncTrackKey = -1;
-            s_desyncHitCount = 0;
-            s_desyncLureDoneForTrack = false;
-        }
-        return;
-    }
-
-    // Nếu MU Helper vẫn cố khóa lại mục tiêu đã bị blacklist -> đẩy ngay sang mục tiêu khác!
-    if (rolIsDesyncBlacklistedFast(targetKey)) {
-        clearBootstrapTargetLock(bootstrap);
-        s_desyncSwitchFromKey = targetKey;
-        s_desyncNeedTargetSwitch = true;
-        return;
-    }
-
-    void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcs) : NULL;
-    if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
-        if (NpcManager_IsPlayerIndex && NpcManager_IsPlayerIndex(npcMgr, targetKey)) return;
-        if (NpcManager_IsTownNpc && NpcManager_IsTownNpc(npcMgr, targetKey)) return;
-        if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, targetKey)) {
-            if (s_desyncTrackKey == targetKey) {
-                s_desyncTrackKey = -1;
-                s_desyncHitCount = 0;
-                s_desyncLureDoneForTrack = false;
-            }
-            return;
-        }
-    }
-
-    void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
-    bool isPlrAtk = (player && PlayerController_get_IsAttacking) ? PlayerController_get_IsAttacking(player) : false;
-    bool hlpWasAtk = (g_offset_helperWasAttacking > 0) ? (*(uint8_t *)((uintptr_t)bootstrap + g_offset_helperWasAttacking) != 0) : false;
-    bool isMoving = (player && PlayerController_get_IsMoving) ? PlayerController_get_IsMoving(player) : false;
-    if ((!isPlrAtk && !hlpWasAtk) || isMoving) return;
-
-    // Nếu nhân vật đổi mục tiêu hoặc đã chạy sang vị trí mới (>= 2 ô) hoặc nghỉ quá 4.5s -> bắt đầu đếm lại!
-    int movedDx = abs(heroCoord.x - s_desyncTrackHeroCoord.x);
-    int movedDy = abs(heroCoord.y - s_desyncTrackHeroCoord.y);
-    if (s_desyncTrackKey != targetKey || (now - s_desyncLastPulseAt) > 4.5 ||
-        (s_desyncTrackHeroCoord.x > 0 && (movedDx >= 2 || movedDy >= 2))) {
-        s_desyncTrackKey = targetKey;
-        s_desyncHitCount = 1;
-        s_desyncLastPulseAt = now;
-        s_desyncTrackHeroCoord = heroCoord;
-        s_desyncLureDoneForTrack = false;
-        return;
-    }
-
-    // Mỗi ~0.75s đánh liên tục vào cùng mục tiêu chưa chết = 1 nhịp skill!
-    if (now - s_desyncLastPulseAt < 0.75) return;
-    s_desyncLastPulseAt = now;
-    s_desyncHitCount++;
-
-    if (s_desyncHitCount == 6 && !s_desyncLureDoneForTrack) {
-        s_desyncLureDoneForTrack = true;
-        s_desyncLureMobKey = targetKey;
-        s_desyncLureRequested = true;
-        ROL_Log(@"[ROLAuto DesyncGuard] 👻 Đánh mục tiêu key=%d đã 6 nhịp chưa chết -> Dịch 3-4 ô nhử quái đuổi theo đồng bộ vị trí!", targetKey);
-    } else if (s_desyncHitCount >= 10) {
-        rolBlacklistDesyncTarget(targetKey, now, 20.0);
-        clearBootstrapTargetLock(bootstrap);
-        s_desyncSwitchFromKey = targetKey;
-        s_desyncNeedTargetSwitch = true;
-        s_desyncTrackKey = -1;
-        s_desyncHitCount = 0;
-        s_desyncLureDoneForTrack = false;
-        ROL_Log(@"[ROLAuto DesyncGuard] 🔄 Đánh mục tiêu key=%d đủ 10 nhịp không chết -> Bỏ qua 20s & đổi mục tiêu khác!", targetKey);
-    }
-}
-
-static int rolFindAlternateMonsterKey(void *bootstrap, int excludeKey, TileCoord heroCoord) {
-    if (!bootstrap || (uintptr_t)bootstrap < 0x100000000 || g_offset_npcs == 0) return -1;
-    void *npcMgr = *(void **)((uintptr_t)bootstrap + g_offset_npcs);
-    if (!npcMgr || (uintptr_t)npcMgr < 0x100000000) return -1;
-    void *dict = *(void **)((uintptr_t)npcMgr + 0x60);
-    if (!dict || (uintptr_t)dict < 0x100000000) return -1;
-    int count = *(int *)((uintptr_t)dict + 0x20);
-    void *entries = *(void **)((uintptr_t)dict + 0x18);
-    if (!entries || (uintptr_t)entries < 0x100000000 || count <= 0 || count > 3000) return -1;
-
-    int bestKey = -1;
-    float bestDist = 11.5f;
-    for (int i = 0; i < count; ++i) {
-        uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
-        if (*(int *)entry < 0) continue;
-        int key = *(int *)(entry + 8);
-        if (key < 0 || key == excludeKey || rolIsDesyncBlacklistedFast(key)) continue;
-        if (NpcManager_IsPlayerIndex && NpcManager_IsPlayerIndex(npcMgr, key)) continue;
-        if (NpcManager_IsTownNpc && NpcManager_IsTownNpc(npcMgr, key)) continue;
-        if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, key)) continue;
-        if (isSummonMonsterEntity(npcMgr, key, -1)) continue;
-        int mt = NpcManager_MonTypeOf ? NpcManager_MonTypeOf(npcMgr, key) : -1;
-        if (mt >= 100 && mt <= 106) continue;
-        if (NpcManager_IsMonster && !NpcManager_IsMonster(npcMgr, key)) continue;
-        int tx = 0, ty = 0;
-        if (NpcManager_TryGetTile && NpcManager_TryGetTile(npcMgr, key, &tx, &ty) && tx > 0 && ty > 0) {
-            float d = hypotf((float)(tx - heroCoord.x), (float)(ty - heroCoord.y));
-            if (d < bestDist) {
-                bestDist = d;
-                bestKey = key;
-            }
-        }
-    }
-    return bestKey;
-}
-
 static inline bool isSummonKeyFromBootstrap(void *bootstrap, int key) {
     if (!bootstrap || (uintptr_t)bootstrap < 0x100000000 || key < 0 || g_offset_npcs == 0) return false;
     void *npcMgr = *(void **)((uintptr_t)bootstrap + g_offset_npcs);
@@ -8655,7 +8430,7 @@ static inline bool isSummonKeyFromBootstrap(void *bootstrap, int key) {
 
 static void (*orig_GameBootstrap_HelperEngage)(void *self, int targetKey, const void *method) = NULL;
 static void hook_GameBootstrap_HelperEngage(void *self, int targetKey, const void *method) {
-    if (targetKey >= 0 && (rolIsDesyncBlacklistedFast(targetKey) || isSummonKeyFromBootstrap(self, targetKey))) {
+    if (targetKey >= 0 && isSummonKeyFromBootstrap(self, targetKey)) {
         clearBootstrapTargetLock(self);
         return;
     }
@@ -8664,7 +8439,7 @@ static void hook_GameBootstrap_HelperEngage(void *self, int targetKey, const voi
 
 static void (*orig_GameBootstrap_ArmMonsterLock)(void *self, int target, UnityVector3 pos, const void *method) = NULL;
 static void hook_GameBootstrap_ArmMonsterLock(void *self, int target, UnityVector3 pos, const void *method) {
-    if (target >= 0 && (rolIsDesyncBlacklistedFast(target) || isSummonKeyFromBootstrap(self, target))) {
+    if (target >= 0 && isSummonKeyFromBootstrap(self, target)) {
         clearBootstrapTargetLock(self);
         return;
     }
@@ -8673,10 +8448,6 @@ static void hook_GameBootstrap_ArmMonsterLock(void *self, int target, UnityVecto
 
 static void (*orig_MuLoginClient_SendAttack)(void *client, int targetKey, int arg2, int arg3, const void *method) = NULL;
 static void hook_MuLoginClient_SendAttack(void *client, int targetKey, int arg2, int arg3, const void *method) {
-    if (s_sendAttackParamCount >= 1 && targetKey >= 0 && rolIsDesyncBlacklistedFast(targetKey)) {
-        if (g_bootstrapInstance) clearBootstrapTargetLock(g_bootstrapInstance);
-        return;
-    }
     if (s_sendAttackParamCount >= 1 && targetKey >= 0 && g_bootstrapInstance && isSummonKeyFromBootstrap(g_bootstrapInstance, targetKey)) {
         clearBootstrapTargetLock(g_bootstrapInstance);
         static NSTimeInterval s_lastSummonAtkBlockLog = 0;
@@ -8689,17 +8460,12 @@ static void hook_MuLoginClient_SendAttack(void *client, int targetKey, int arg2,
     }
     uint64_t sig = ((uint64_t)(uint32_t)targetKey << 16) ^ ((uint64_t)(uint32_t)arg2 << 4) ^ (uint64_t)(uint32_t)arg3;
     if (!rolPacketGuardAllow(ROLPktAttack, sig, true)) return;
-    rolEnqueueDesyncHitFast((s_sendAttackParamCount >= 1) ? targetKey : -1);
     emitCorrelatedHumanInput(0, 0.0f, 0.0f);
     if (orig_MuLoginClient_SendAttack) orig_MuLoginClient_SendAttack(client, targetKey, arg2, arg3, method);
 }
 
 static void (*orig_MuLoginClient_SendSkill)(void *client, int skillId, int targetKey, int arg3, const void *method) = NULL;
 static void hook_MuLoginClient_SendSkill(void *client, int skillId, int targetKey, int arg3, const void *method) {
-    if (s_sendSkillParamCount >= 2 && targetKey >= 0 && rolIsDesyncBlacklistedFast(targetKey)) {
-        if (g_bootstrapInstance) clearBootstrapTargetLock(g_bootstrapInstance);
-        return;
-    }
     if (s_sendSkillParamCount >= 2 && targetKey >= 0 && g_bootstrapInstance && isSummonKeyFromBootstrap(g_bootstrapInstance, targetKey)) {
         clearBootstrapTargetLock(g_bootstrapInstance);
         static NSTimeInterval s_lastSummonSkillBlockLog = 0;
@@ -8712,7 +8478,6 @@ static void hook_MuLoginClient_SendSkill(void *client, int skillId, int targetKe
     }
     uint64_t sig = ((uint64_t)(uint32_t)skillId << 32) ^ ((uint64_t)(uint32_t)targetKey << 8) ^ (uint64_t)(uint32_t)arg3;
     if (!rolPacketGuardAllow(ROLPktSkill, sig, true)) return;
-    rolEnqueueDesyncHitFast((s_sendSkillParamCount >= 2) ? targetKey : -1);
     emitCorrelatedHumanInput(0, 0.0f, 0.0f);
     if (orig_MuLoginClient_SendSkill) orig_MuLoginClient_SendSkill(client, skillId, targetKey, arg3, method);
 }
@@ -8802,14 +8567,8 @@ static void hook_MuLoginClient_SendItemUse(void *client, uintptr_t a1, uintptr_t
 
 static void (*orig_MuLoginClient_SendDurationSkill)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, void *methodInfo) = NULL;
 static void hook_MuLoginClient_SendDurationSkill(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, void *methodInfo) {
-    int lockedKey = rolGetLockedMonsterKey(g_bootstrapInstance);
-    if (lockedKey >= 0 && rolIsDesyncBlacklistedFast(lockedKey)) {
-        if (g_bootstrapInstance) clearBootstrapTargetLock(g_bootstrapInstance);
-        return;
-    }
     uint64_t sig = ((uint64_t)(a1 & 0xFFFFu) << 24) ^ ((uint64_t)(a2 & 0xFFFu) << 12) ^ (uint64_t)(a3 & 0xFFFu);
     if (!rolPacketGuardAllow(ROLPktDurationSkill, sig, true)) return;
-    if (lockedKey >= 0) rolEnqueueDesyncHitFast(lockedKey);
     emitCorrelatedHumanInput(0, 0.0f, 0.0f);
     if (orig_MuLoginClient_SendDurationSkill) orig_MuLoginClient_SendDurationSkill(client, a1, a2, a3, a4, a5, methodInfo);
 }
@@ -9172,12 +8931,10 @@ static bool isDkAutoBuild(ROLSettings *cfg) {
 }
 
 static bool shouldAutoQuest150ForHero(ROLSettings *cfg) {
-    if (!cfg) return false;
-    return cfg.autoQuest150Enabled || cfg.isFarmer || isDkAutoBuild(cfg);
+    return cfg.autoQuest150Enabled || isDkAutoBuild(cfg);
 }
 
 static int dkHelperBuildSkill(void *self, ROLSettings *cfg);
-static int rolSelectHelperMainSkillForClass(void *bootstrap, ROLSettings *cfg);
 static void manageDkBuildPetsAndPShop(void *self, void *login, ROLSettings *cfg, NSTimeInterval now);
 
 static void invalidateOwnedSkillScan(void) {
@@ -9185,37 +8942,24 @@ static void invalidateOwnedSkillScan(void) {
 }
 
 static void syncFarmerHelperMainSkill(void *bootstrap, ROLSettings *cfg) {
-    if (!bootstrap || !s_inGameWorldActive ||
+    if (!bootstrap || !s_inGameWorldActive || !cfg.isFarmer ||
         !g_offset_helperConfig || !g_off_hlp_skillBasicId || !GameBootstrap_SkillIndexOf) return;
+
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now < s_nextFarmerHelperSkillCheck) return;
+    s_nextFarmerHelperSkillCheck = now + 0.75;
 
     void *helper = *(void **)((uintptr_t)bootstrap + g_offset_helperConfig);
     if ((uintptr_t)helper < 0x100000000) return;
 
-    int32_t *mainSkill = (int32_t *)((uintptr_t)helper + g_off_hlp_skillBasicId);
-    // iOS Crash Guard: NEVER leave Impale (47) in MuHelperConfig.SkillBasicID!
-    bool wasImpale = (*mainSkill == 47);
-
-    if (!cfg.isFarmer && !wasImpale) return;
-
-    NSTimeInterval now = CACurrentMediaTime();
-    if (!wasImpale && now < s_nextFarmerHelperSkillCheck) return;
-    s_nextFarmerHelperSkillCheck = now + 0.75;
-
-    if (cfg.isBotRunning) {
-        int classSkill = rolSelectHelperMainSkillForClass(bootstrap, cfg);
-        if (classSkill == 47) classSkill = 0;
-        if (classSkill >= 0) {
-            if (!classSkill && (*mainSkill > 0 && *mainSkill != 65535 && *mainSkill != 47 &&
-                                GameBootstrap_SkillIndexOf(bootstrap, *mainSkill) >= 0)) {
-                return;
-            }
-            if (*mainSkill != classSkill) {
-                ROL_Log(@"[ROL ClassBuild] MU Helper main skill %d -> %d (%@)",
-                        *mainSkill, classSkill, s_lastKnownHeroClass ?: @"Hero");
-                *mainSkill = classSkill;
-            }
-            return;
+    if (isDkAutoBuild(cfg) && cfg.isBotRunning) {
+        int skill = dkHelperBuildSkill(bootstrap, cfg);
+        int32_t *mainSkill = (int32_t *)((uintptr_t)helper + g_off_hlp_skillBasicId);
+        if (*mainSkill != skill) {
+            ROL_Log(@"[ROL DK Farmer] MU Helper main skill %d -> %d", *mainSkill, skill);
+            *mainSkill = skill;
         }
+        return;
     }
 
     // The first two inventory slots are the equipped hands. The option bit
@@ -9250,17 +8994,18 @@ static void syncFarmerHelperMainSkill(void *bootstrap, ROLSettings *cfg) {
     }
     bool weaponSkill = skill > 0;
     if (!skill) {
-        // Learned skills in descending base damage order (exclude Impale 47 due to iOS crash).
-        for (int candidate : { 55, 43, 41 }) { // Fire Slash, Death Stab, Twisting Slash.
+        // Learned skills in descending base damage order.
+        for (int candidate : { 55, 43, 47 }) { // Fire Slash, Death Stab, Impale.
             if (GameBootstrap_SkillIndexOf(bootstrap, candidate) < 0) continue;
             skill = candidate;
             break;
         }
     }
 
+    int32_t *mainSkill = (int32_t *)((uintptr_t)helper + g_off_hlp_skillBasicId);
     if (*mainSkill == skill) return;
-    // Keep a valid user selection (except Impale 47) if none of the prioritized skills are available.
-    if (!skill && *mainSkill != 47 && (*mainSkill <= 0 || *mainSkill == 65535 ||
+    // Keep a valid user selection if none of the prioritized skills are available.
+    if (!skill && (*mainSkill <= 0 || *mainSkill == 65535 ||
                    GameBootstrap_SkillIndexOf(bootstrap, *mainSkill) >= 0)) return;
     ROL_Log(@"[ROL MU Helper] Main skill %d -> %d (%@)", *mainSkill, skill,
             weaponSkill ? @"vũ khí" : (skill ? @"đã học" : @"đánh thường"));
@@ -10105,8 +9850,6 @@ static inline int getElfBowBasePowerRank(int sub) {
     }
 }
 
-static bool rolIsHeroTwoHandedPath(ROLSettings *cfg);
-
 static inline int calculateElfWeaponQualityScore(int cat, int sub, int level, uint8_t excFlags, bool hasLuck, int opt3, bool isAncient, bool hasSkill) {
     if (cat != 4) {
         return calculateItemQualityScore(cat, sub, level, 0, 0, excFlags, hasLuck, opt3, isAncient);
@@ -10128,12 +9871,8 @@ static inline int calculateElfWeaponQualityScore(int cat, int sub, int level, ui
     if (hasSkill) {
         score += hasPenSkill ? 130 : 240;
     }
-    // Áp dụng lộ trình ngẫu nhiên riêng cho từng nhân vật Elf: Cung (Bow) hoặc Nỏ (Crossbow)!
-    bool preferCrossbowPath = rolIsHeroTwoHandedPath([ROLSettings shared]);
-    if (preferCrossbowPath && isCrossbowSub(sub)) {
-        score += 85;
-    } else if (!preferCrossbowPath && !isCrossbowSub(sub)) {
-        score += 85;
+    if (isCrossbowSub(sub) && sub >= 11 && (hasSkill || hasPenSkill)) {
+        score += 35; // Ưu tiên Nỏ mạnh hơn Tiger Bow (dùng Bolt +3 tăng sát thương & tốc bắn)
     }
     return score;
 }
@@ -10512,10 +10251,9 @@ static void getElfPendingCrossbowStatTargets(void *login, ROLSettings *cfg, int 
 }
 
 #include "DKFarmerBuild.h"
-#include "ROLClassBuildEngine.h"
 
 static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, NSTimeInterval now) {
-    if (!login || !cfg || (!cfg.autoUpgradeGear && !isDkAutoBuild(cfg) && !cfg.isFarmer) || !MuLoginClient_SendItemMove) return;
+    if (!login || !cfg || (!cfg.autoUpgradeGear && !isDkAutoBuild(cfg)) || !MuLoginClient_SendItemMove) return;
     if (g_botState == ROLBotStateBuyingGear || g_botState == ROLBotStateBuyingSupplies || g_botState == ROLBotStateDoingPostQuestTrade) return;
     if (g_offset_invSlots == 0) return;
     
@@ -10536,12 +10274,10 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
     bool inTownUpg = isInsideTownSafezone(curMapUpg, cfg.currentCoord);
     bool unsafeMidHitSwap = (!inTownUpg && isHeroActivelyTakingDamage() && getHeroHpPercent() < 68.0f);
     bool dkBuild = isDkAutoBuild(cfg);
-    if (cfg.isBotRunning && g_botState != ROLBotStateStashingVault &&
-        !(MuLoginClient_get_ShopOpen && MuLoginClient_get_ShopOpen(login))) {
-        if (rolEquipMultiClassGear(self, login, cfg, now, unsafeMidHitSwap)) {
-            return;
-        }
-        if (dkBuild && equipDkBuildGear(login, cfg, now, unsafeMidHitSwap)) {
+    if (dkBuild) {
+        if (cfg.isBotRunning && g_botState != ROLBotStateStashingVault &&
+            !(MuLoginClient_get_ShopOpen && MuLoginClient_get_ShopOpen(login)) &&
+            equipDkBuildGear(login, cfg, now, unsafeMidHitSwap)) {
             return;
         }
     }
@@ -11558,10 +11294,6 @@ static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, 
             isUnlearnedOrbWantedByHero(g_bootstrapInstance, NULL, 12, sub, nil, cfg, bagSlot, NULL)) return true;
         if ((cat <= 3 || (cat >= 7 && cat <= 11)) &&
             keepDkBuildGear(getLoginClient(g_bootstrapInstance), cfg, byteObj, bagSlot)) return true;
-    } else if (cfg && cfg.isBotRunning) {
-        if (cat == 14 && (sub == 23 || sub == 24 || sub == 25 || sub == 26 || sub == 68) && !isHeroClassEvolved(s_lastKnownHeroClass)) return true;
-        if ((cat == 12 || cat == 15) && rolIsUnlearnedSkillItemWanted(g_bootstrapInstance, NULL, cat, sub, nil, cfg, bagSlot, NULL)) return true;
-        if (cat <= 11 && rolKeepMultiClassBagGear(getLoginClient(g_bootstrapInstance), cfg, byteObj, bagSlot)) return true;
     }
     bool invHasSkill = false;
     int invLvl = 0, invOpt3 = 0;
@@ -11601,10 +11333,7 @@ static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, 
         if (sub == 15 || sub == 14 || sub == 30 || (sub >= 0 && sub <= 6) || (sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53)) return true;
         return false; // Bán sạch toàn bộ Ngọc Kỹ Năng (Orb of Impale, Penetration, v.v.)
     }
-    if (cat == 15) {
-        if (rolIsUnlearnedSkillItemWanted(g_bootstrapInstance, NULL, 15, sub, nil, cfg, bagSlot, NULL)) return true;
-        return false; // Bán các Sách Phép đã học hoặc khác class
-    }
+    if (cat == 15) return false; // Bán sạch toàn bộ Sách Phép (Scrolls)
     
     // Pets (Cat 13, Sub 0..3: Angel, Satan, Uniria, Dinorant):
     // CẤM tích trữ Angel/Dinorant! Bán hết khi dọn rác.
@@ -11848,8 +11577,7 @@ static inline bool isHeroClassEvolved(NSString *cls) {
     if (!cls || cls.length == 0) return false;
     NSString *l = [cls lowercaseString];
     if ([l containsString:@"muse"] || [l containsString:@"blade"] || [l containsString:@"soul master"] ||
-        [l containsString:@"bloody"] || [l containsString:@"duel"] || [l containsString:@"lord"] ||
-        [l containsString:@"gladiator"] || [l containsString:@"đấu sĩ"]) return true;
+        [l containsString:@"bloody"] || [l containsString:@"duel"] || [l containsString:@"lord"]) return true;
     return false;
 }
 
@@ -11858,8 +11586,7 @@ static inline int getHeroClassQuestItemSub(ROLSettings *cfg) {
     NSString *l = [cls lowercaseString];
     if ([l containsString:@"elf"] || [l containsString:@"tiên"]) return 25; // Tear of Elf (sub 25)
     if ([l containsString:@"knight"] || [l containsString:@"chiến"]) return 24; // Broken Sword (sub 24)
-    if ([l containsString:@"wizard"] || [l containsString:@"pháp"] || [l containsString:@"phù thủy"]) return 26; // Soul of Wizard (sub 26)
-    if ([l containsString:@"summon"] || [l containsString:@"thuật sĩ"]) return 68; // Abyssal Eye (sub 68)
+    if ([l containsString:@"wizard"] || [l containsString:@"pháp"]) return 26; // Soul of Wizard (sub 26)
     return 25; // Default Fairy Elf
 }
 
@@ -19254,8 +18981,6 @@ static int resolveCraftsmanNpcIndex(void *self) {
 static int resolveLorenciaShopNpcIndex(void *self, int targetNpcId) {
     if (targetNpcId == 253) return resolveNpcRuntimeIndex(self, 253, -1, (TileCoord){ 134, 131 }, 5, @"Amy", @"Potion", @"BuyLor");
     if (targetNpcId == 255) return resolveNpcRuntimeIndex(self, 255, -1, (TileCoord){ 121, 135 }, 3, @"Lumen", @"Barmaid", @"BuyLor");
-    if (targetNpcId == 254) return resolveNpcRuntimeIndex(self, 254, -1, (TileCoord){ 118, 113 }, 4, @"Pasi", @"Mage", @"GearLor");
-    if (targetNpcId == 415) return resolveNpcRuntimeIndex(self, 415, 417, (TileCoord){ 45, 215 }, 12, @"Silvia", @"Marce", @"GearElb");
     if (targetNpcId == 230) return resolveNpcRuntimeIndex(self, 230, -1, (TileCoord){ 63, 131 }, 3, @"Alex", nil, @"GearLor");
     if (targetNpcId == 251) return resolveNpcRuntimeIndex(self, 251, -1, (TileCoord){ 114, 141 }, 3, @"Hanzo", @"Blacksmith", @"GearLor");
     return resolveNpcRuntimeIndex(self, 248, 250, (TileCoord){ 183, 137 }, 3, @"Herald", nil, @"GearLor");
@@ -19338,16 +19063,13 @@ static int s_lastGearShopGold = -1;   // Mốc Zen lần cuối ghé Shop Noria 
 // Kiểm tra xem Fairy Elf (Shop Noria) hoặc Dark Knight (Shop ngoài thành Lorencia) có đủ điều kiện ghé Shop nâng cấp trang bị không
 static bool shouldVisitClassGearShop(void *self, ROLSettings *cfg, NSTimeInterval now) {
     if (!self || !cfg || (!cfg.autoBuyShopGearEnabled && !isDkAutoBuild(cfg))) return false;
-    int curMap = getCurrentMapIndex(self);
-    void *login = getLoginClient(self);
-    if (!login || (uintptr_t)login < 0x100000000) return false;
-    if (rolIsMultiClassShopEngineActive(cfg)) {
-        return rolPickClassShopNpc(self, login, cfg, curMap, now, NULL) >= 0;
-    }
     bool isDkHero = isHeroDarkKnightClass(cfg);
     bool isElfHero = (!isDkHero && (isHeroUsingBow(self) || isHeroElfClass(cfg)));
     if (!isDkHero && !isElfHero) return false;
 
+    int curMap = getCurrentMapIndex(self);
+    void *login = getLoginClient(self);
+    if (!login || (uintptr_t)login < 0x100000000) return false;
     int gold = (MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0);
 
     if (isDkAutoBuild(cfg)) return pickDkBuildShop(login, cfg, curMap, gold, now) >= 0;
@@ -19880,28 +19602,21 @@ static bool isItemStashableToVault(int16_t t, void *byteObj, int heroLevel, bool
     int cat = t / 512;
     int sub = t % 512;
     if (isQuiverItem(t, byteObj)) return false;
-    if (cat == 14 && (sub <= 10 || (sub >= 23 && sub <= 26) || sub == 68 || (sub >= 38 && sub <= 40))) return false; // Máu/Mana/Scroll/Quest 150
+    if (cat == 14 && (sub <= 10 || (sub >= 23 && sub <= 26) || (sub >= 38 && sub <= 40))) return false; // Máu/Mana/Scroll/Quest 150
 
     uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
-    int lvl = (raw[1] >> 3) & 0x0F;
-    int opt3 = (raw[1] & 0x03) + (((raw[3] & 0x40) != 0) ? 4 : 0);
     uint8_t exc = raw[3] & 0x3F;
     bool anc = ((raw[4] & 0x0F) != 0);
 
-    // Luôn cất toàn bộ Jewels (Bless/Soul/Chaos/Life/Creation/Harmony/Gemstone/Guardian/Refining/Box/Lông vũ/Cụm ngọc) khi includeJewels == true!
+    // Khi nhân vật NHẬN (Bank) vừa gom đồ xong (includeJewels == true): cất SẠCH 100% Ngọc + Lông Vũ + Crest + Kundun + Đồ Ex/Thần vào Thùng đồ!
+    // Còn Farmer thường khi đang farm bãi (includeJewels == false): giữ Ngọc trong Balo để khỏi chạy về Rương lắt nhắt từng viên.
     if (includeJewels) {
         if (isJewelItemType(cat, sub) || isValuableTradeByteObj(t, byteObj)) return true;
     } else if (isJewelItemType(cat, sub)) {
         return false;
     }
 
-    if (exc != 0 || anc) return true; // Đồ Exc / Đồ Thần (không thuộc diện đang chờ mặc) cất ngay vào Hòm đồ!
-    if (cat <= 11 && lvl >= 6) return true; // Trang bị +6 trở lên không mặc được -> cất Hòm đồ để đỡ tốn slot!
-    if (cat == 13 && opt3 > 0 && sub != 10 && sub != 20) {
-        bool isPendant = (sub == 12 || sub == 13 || (sub >= 25 && sub <= 28) || sub == 39);
-        bool isRing = (sub == 8 || sub == 9 || (sub >= 21 && sub <= 24) || sub == 38);
-        if (isPendant || isRing) return true; // Ring +Opt / Pendant +Opt không đeo -> cất Hòm đồ!
-    }
+    if (exc != 0 || anc) return true; // Đồ Ex / Đồ Thần cất vào Thùng!
     if (cat == 12 && ((sub >= 0 && sub <= 6) || (sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53))) return true; // Cánh
     if (cat == 13 && (sub == 30 || sub == 31 || sub == 37 || (sub >= 64 && sub <= 70))) return true; // Pet hiếm
     return false;
@@ -19929,11 +19644,8 @@ static bool isBagItemPendingHeroUpgradeOrOrb(void *bootstrap, void *login, ROLSe
             isUnlearnedOrbWantedByHero(bootstrap, login, 12, sub, nil, cfg, bagSlot, NULL)) return true;
         if ((cat <= 3 || (cat >= 7 && cat <= 11)) && keepDkBuildGear(login, cfg, byteObj, bagSlot)) return true;
     }
-    if ((cat == 12 || cat == 15) && rolIsUnlearnedSkillItemWanted(bootstrap, login, cat, sub, nil, cfg, bagSlot, NULL)) {
-        return true; // Giữ Orb & Scroll chưa học trong túi để tự học!
-    }
-    if (!isDkAutoBuild(cfg) && cat <= 11 && rolKeepMultiClassBagGear(login, cfg, byteObj, bagSlot)) {
-        return true; // Giữ trang bị nâng cấp chờ mặc của DW/MG/DL/SUM!
+    if (cat == 12 && isUnlearnedOrbWantedByHero(bootstrap, login, 12, sub, nil, cfg, bagSlot, NULL)) {
+        return true; // Giữ Orb chưa học trong túi để tự học!
     }
     if (!cfg.autoUpgradeGear) return false;
 
@@ -20069,8 +19781,8 @@ static void countBagGridFreeInfo(void *login, int heroLevel, int *outFreeCells, 
             bool anc = ((raw[4] & 0x0F) != 0);
             if (!isPersonalUnvaultableItem(t) && !isBagItemPendingHeroUpgradeOrOrb(g_bootstrapInstance, login, [ROLSettings shared], t, obj, (int)s)) {
                 int cT = t / 512, sT = t % 512;
-                if (isJewelItemType(cT, sT)) jewelCnt++;
-                else if (isItemStashableToVault(t, obj, heroLevel, true)) excCnt++;
+                if (exc != 0 || anc) excCnt++;
+                else if (isJewelItemType(cT, sT) || isValuableTradeItem(cT, sT, exc, anc)) jewelCnt++;
             }
 
             int iw = 1, ih = 1;
@@ -20175,21 +19887,22 @@ static bool checkNeedsVaultStash(void *self, ROLSettings *cfg, bool isInTownNow,
     int freeCells = 64, excCount = 0, jewelCount = 0;
     bool fits2x3 = true;
     countBagGridFreeInfo(login, (int)cfg.heroLevel, &freeCells, &fits2x3, &excCount, &jewelCount);
-    // Có BẤT KỲ viên Jewel hoặc món đồ hiếm/Exc/Ancient/Ring+Opt/+6 không mặc được -> về cất Hòm đồ ngay để trống slot balo!
-    if ((excCount + jewelCount) == 0) return false;
+    // Chỉ cất Đồ Ex / Đồ Thần (tốn ô lớn); TUYỆT ĐỐI KHÔNG tự động cất Ngọc vào Thùng đồ!
+    if (excCount == 0) return false;
 
-    bool wantJewels = true;
-    if (outIncludeJewels) *outIncludeJewels = true;
+    bool wantJewels = false;
+    if (outIncludeJewels) *outIncludeJewels = false;
 
     bool shouldGo = false;
     int curMapVCheck = getCurrentMapIndex(self);
     if (isInTownNow) {
-        shouldGo = ((excCount + jewelCount) >= 1);
+        shouldGo = (curMapVCheck == 0) ? (freeCells <= 10 && excCount >= 1) : (excCount >= 1);
     } else {
         int gold = MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
-        bool inFreeVaultTown = (curMapVCheck == 3 || curMapVCheck == 0 || (curMapVCheck == 2 && isInsideTownSafezone(2, cfg.currentCoord)));
-        if (!inFreeVaultTown && gold < 2000) return false;
-        shouldGo = ((excCount + jewelCount) >= 1);
+        if (curMapVCheck != 3 && curMapVCheck != 0 && gold < 2000 && !(curMapVCheck == 2 && isInsideTownSafezone(2, cfg.currentCoord))) return false;
+        shouldGo = (curMapVCheck == 0)
+            ? (freeCells <= 8 && excCount >= 1)
+            : ((excCount >= 1 && (!fits2x3 || freeCells <= 10)) || (excCount >= 3));
     }
     if (!shouldGo) return false;
 
@@ -20874,11 +20587,11 @@ static bool checkNeedsSupplies(void *self, ROLSettings *cfg) {
     countBagGridFreeInfo(login, (int)cfg.heroLevel, &gridFreeCells, NULL, NULL, NULL);
     if (gridFreeCells >= 0 && gridFreeCells < emptyCount) emptyCount = gridFreeCells;
 
-    // Level 1–19: chỉ hoãn mua Mana khi CHƯA có vũ khí khởi đầu hoặc đang cần ghé Shop mua đồ/vũ khí trước;
-    // khi đã có vũ khí khởi đầu và có đủ Zen -> tự động mua loại bình Mana phù hợp với Class & Level!
-    bool hasStarterWpn = rolHeroHasStarterWeaponEquipped(login, cfg);
-    bool deferMpEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20 && !hasStarterWpn);
-    if (cfg.heroLevel > 0 && cfg.heroLevel < 20 && shouldVisitClassGearShop(self, cfg, now)) {
+    // Tôn trọng lựa chọn tick mua HP / MP / Tên của người dùng:
+    // - Level 1–19: chưa mua Mana vội, ưu tiên dồn Zen mua đồ đạc & vũ khí khởi đầu (giữ nguyên tick buyMp của user để tự bật từ Lv 20+).
+    // - Level 1–19 DK: nếu đang đủ Zen ghé Shop mua vũ khí/giáp nâng cấp -> ưu tiên đồ đạc & vũ khí trước khi mua bình!
+    bool deferMpEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20);
+    if (deferMpEarlyLv && isDkAutoBuild(cfg) && shouldVisitClassGearShop(self, cfg, now)) {
         return false;
     }
     bool usingBow = isHeroUsingBow(self);
@@ -20953,10 +20666,10 @@ static bool checkNeedsSuppliesInTown(void *self, ROLSettings *cfg) {
         if (!byteObj || (uintptr_t)byteObj < 0x100000000 || getItemTypeFromByteObj(byteObj) < 0) emptyCount++;
     }
     
-    // ĐANG Ở LÀNG: ưu tiên mua vũ khí khởi đầu trước; khi đã có vũ khí khởi đầu & đủ Zen thì mua Mana bình phù hợp ngay!
-    bool hasStarterWpnTown = rolHeroHasStarterWeaponEquipped(login, cfg);
-    bool deferMpEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20 && !hasStarterWpnTown);
-    if (cfg.heroLevel > 0 && cfg.heroLevel < 20 && shouldVisitClassGearShop(self, cfg, now)) {
+    // ĐANG Ở LÀNG: MUA ĐỦ TIẾP TẾ THEO CÁC MỤC NGƯỜI DÙNG ĐÃ TICK CHỌN TRƯỚC KHI RA BÃI
+    // Level 1–19: chưa mua Mana vội, ưu tiên dồn Zen mua đồ đạc & vũ khí khởi đầu!
+    bool deferMpEarlyLv = (cfg.heroLevel > 0 && cfg.heroLevel < 20);
+    if (deferMpEarlyLv && isDkAutoBuild(cfg) && shouldVisitClassGearShop(self, cfg, now)) {
         return false;
     }
     BOOL needMp = (!deferMpEarlyLv && cfg.buyMp && (mpCount <= 0 || mpCount < MAX(1, targetMp / 2)));
@@ -21084,16 +20797,7 @@ static void beginGoingToClassGearShop(void *self, ROLSettings *cfg, NSTimeInterv
     s_gearBuyingStage = 0;
     s_craftsmanRuntimeIndex = -1;
     g_corridorStepIdx = -1;
-    if (rolIsMultiClassShopEngineActive(cfg)) {
-        void *login = getLoginClient(self);
-        int targetMap = 0;
-        int npc = rolPickClassShopNpc(self, login, cfg, curMapIdx, now, &targetMap);
-        if (npc < 0) return;
-        rolMarkClassShopVisit(cfg, npc, now);
-        s_gearShopTargetMap = targetMap;
-        s_lorGearVisitedMask = 0;
-        s_gearShopTargetNpc = npc;
-    } else if (isDkAutoBuild(cfg)) {
+    if (isDkAutoBuild(cfg)) {
         void *login = getLoginClient(self);
         int gold = login && MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
         int npc = pickDkBuildShop(login, cfg, curMapIdx, gold, now);
@@ -21141,8 +20845,7 @@ static void beginGoingToClassGearShop(void *self, ROLSettings *cfg, NSTimeInterv
         ensureHelperStopped(self);
         releaseVirtualJoystick(self);
         if (curMapIdx != s_gearShopTargetMap) {
-            int warpMove = (s_gearShopTargetMap == 0) ? 2 : ((s_gearShopTargetMap == 51) ? 31 : 3);
-            executeWarp(self, warpMove);
+            executeWarp(self, (s_gearShopTargetMap == 0) ? 2 : 3);
             s_lastWarpTime = now;
         }
     }
@@ -21203,14 +20906,6 @@ static inline void getActiveGearNpcSpec(int npcId, TileCoord *outCoord, TileCoor
         npcC = (TileCoord){ 63, 131 };
         baseStand = (TileCoord){ 64, 130 };
         if (outLabel) *outLabel = @"Alex (Ngoài Cổng Tây Lorencia)";
-    } else if (npcId == 254) {
-        npcC = (TileCoord){ 118, 113 };
-        baseStand = (TileCoord){ 119, 114 };
-        if (outLabel) *outLabel = @"Pasi the Mage (Phép Lorencia)";
-    } else if (npcId == 415) {
-        npcC = (TileCoord){ 45, 215 };
-        baseStand = (TileCoord){ 46, 214 };
-        if (outLabel) *outLabel = @"Shop Elbeland";
     } else if (npcId == 251) {
         npcC = (TileCoord){ 114, 141 };
         baseStand = (TileCoord){ 116, 140 };
@@ -27913,12 +27608,13 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [cfg save];
         savePersistentServerIndex(cfg.selectedServerIdx);
         
-        // Bật Auto Play -> luôn kích hoạt Watchdog chống crash & tự vào lại đúng Server + Nhân vật!
-        cfg.autoReloginEnabled = YES;
-        unlink("/private/var/tmp/rol_stationary_protect");
-        savePersistentAutoRelogin(YES);
-        FILE *wf = fopen("/private/var/tmp/rol_watchdog_enabled", "w");
-        if (wf) { fprintf(wf, "1\n"); fclose(wf); chmod("/private/var/tmp/rol_watchdog_enabled", 0666); }
+        if (isStationaryHighLevelFarmer(cfg)) {
+            cfg.autoReloginEnabled = NO;
+            updateStationaryProtection(cfg);
+        } else if (cfg.autoReloginEnabled) {
+            FILE *wf = fopen("/private/var/tmp/rol_watchdog_enabled", "w");
+            if (wf) { fprintf(wf, "1\n"); fclose(wf); chmod("/private/var/tmp/rol_watchdog_enabled", 0666); }
+        }
         
         // Khởi chạy lại từ đầu đúng lộ trình của nhân vật & reset cooldown tiếp tế!
         s_lastSupplyRestockTime = 0;
@@ -27934,10 +27630,13 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         [self closePanel];
     } else {
         s_manualGotoActive = NO;
-        // Stop Auto Play -> tắt Watchdog để không tự mở lại game khi người dùng chủ động dừng!
-        FILE *wfStop = fopen("/private/var/tmp/rol_watchdog_enabled", "w");
-        if (wfStop) { fprintf(wfStop, "0\n"); fclose(wfStop); chmod("/private/var/tmp/rol_watchdog_enabled", 0666); }
-        unlink("/private/var/tmp/rol_watchdog_enabled");
+        if (isStationaryHighLevelFarmer(cfg)) {
+            updateStationaryProtection(cfg);
+        } else if (!cfg.autoReloginEnabled) {
+            FILE *wf = fopen("/private/var/tmp/rol_watchdog_enabled", "w");
+            if (wf) { fprintf(wf, "0\n"); fclose(wf); chmod("/private/var/tmp/rol_watchdog_enabled", 0666); }
+            unlink("/private/var/tmp/rol_watchdog_enabled");
+        }
         
         g_statusText = @"Đã tạm dừng bot.";
         s_farmingStartTime = 0;
@@ -30350,7 +30049,6 @@ static void hook_GameBootstrap_Update(void *self) {
     }
     
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    s_desyncUnityNow = now;
 
     // Mỗi lần khởi động vào game: áp dụng Siêu Mượt 1 lần duy nhất; chỉ chạy dọn RAM định kỳ trên máy >= 3GB RAM (máy 2GB/A9 tránh BIF0 page fault)
     static bool s_didStartupSmoothInit = false;
@@ -31085,7 +30783,7 @@ static void hook_GameBootstrap_Update(void *self) {
     void *loginSync = s_currentLoginClient ? s_currentLoginClient : getLoginClient(self);
     // Mới vào game: quét ngay item đang mặc trên người, đối chiếu với config build & lưu lại để không lặp lại bước đi shop thừa!
     if (loginSync && (uintptr_t)loginSync > 0x100000000) {
-        rolScanEquippedOnLoginAllClasses(loginSync, cfg);
+        scanAndSaveDkEquippedOnLogin(loginSync, cfg);
     }
     if (loginSync && (uintptr_t)loginSync > 0x100000000 && g_offset_login_curHp > 0 && g_offset_login_maxHp > 0) {
         int curHp = *(int32_t *)((uintptr_t)loginSync + g_offset_login_curHp);
@@ -31313,7 +31011,7 @@ static void hook_GameBootstrap_Update(void *self) {
     }
     
     // --- TỰ ĐỘNG TĂNG STATS KHI LÊN LEVEL VỚI NHỊP BẤM TAY NGƯỜI THẬT (KHÔNG BẮN 8.3 CLICK/GIÂY!) ---
-    if (cfg.isBotRunning && (cfg.autoAddStatsEnabled || cfg.isFarmer || isDkAutoBuild(cfg)) &&
+    if (cfg.isBotRunning && (cfg.autoAddStatsEnabled || isDkAutoBuild(cfg)) &&
         MuLoginClient_SendAddStatPoint && now >= s_addStatBackoffUntil) {
         void *loginPtr = s_currentLoginClient ? s_currentLoginClient : getLoginClient(self);
         if (loginPtr && (uintptr_t)loginPtr > 0x100000000 && g_offset_login_unspent > 0) {
@@ -31326,11 +31024,8 @@ static void hook_GameBootstrap_Update(void *self) {
                     int sType = (int)cfg.selectedStatType;
                     int userChosenStat = (cfg.selectedStatType >= 0 && cfg.selectedStatType <= 4) ? (int)cfg.selectedStatType : 1;
                     bool dkBuild = isDkAutoBuild(cfg);
-                    int multiClassStat = (!dkBuild && (cfg.smartStatsEnabled || cfg.isFarmer)) ? rolGetSmartStatForClass(loginPtr, cfg) : -1;
                     if (dkBuild) {
                         sType = getDkBuildStat(loginPtr, cfg);
-                    } else if (multiClassStat >= 0) {
-                        sType = multiClassStat;
                     } else if (cfg.smartStatsEnabled) {
                         NSString *hClass = s_lastKnownHeroClass ? [s_lastKnownHeroClass lowercaseString] : @"";
                         int curStr = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)loginPtr + g_offset_login_str) : 0;
@@ -32233,26 +31928,21 @@ static void hook_GameBootstrap_Update(void *self) {
                     void *orbObj = ((void **)((uintptr_t)invOrbArr + 0x20))[os];
                     if (!orbObj || (uintptr_t)orbObj < 0x100000000) continue;
                     int16_t ot = getItemTypeFromByteObj(orbObj);
-                    int oCat = (ot >= 0) ? (ot / 512) : -1;
-                    if (ot < 0 || (oCat != 12 && oCat != 15)) continue;
+                    if (ot < 0 || (ot / 512) != 12) continue;
                     int oSub = ot % 512;
                     NSString *oName = getItemNameByType(ot);
                     int skId = -1, reqLvl = 0, reqEne = 0;
                     bool reqC2 = false;
-                    if (!rolResolveClassSkillItemInfo(oCat, oSub, oName, cfg, curOrbEne, &skId, &reqLvl, &reqEne, &reqC2)) continue;
-                    if (isDkAutoBuild(cfg) && skId != 43 && skId != 41) continue; // Death Stab (43) & Twisting Slash (41); skip Impale (47) due to iOS crash!
-                    if (!rolIsUnlearnedSkillItemWanted(self, loginClient, oCat, oSub, oName, cfg, (int)os, NULL)) continue;
+                    if (!resolveHeroClassOrbInfo(12, oSub, oName, cfg, curOrbEne, &skId, &reqLvl, &reqEne, &reqC2)) continue;
+                    if (isDkAutoBuild(cfg) && skId != 43 && skId != 47) continue;
+                    if (!isUnlearnedOrbWantedByHero(self, loginClient, 12, oSub, oName, cfg, (int)os, NULL)) continue;
                     if (reqC2 && !curEvolved) continue;
-                    int realStr = 0, realAgi = 0, realEne = 0, realLvl = 0;
-                    getByteObjItemRequirements(orbObj, &realStr, &realAgi, &realEne, &realLvl, NULL);
-                    int effReqLvl = (realLvl > 0) ? realLvl : reqLvl;
-                    int effReqEne = (realEne > 0) ? realEne : reqEne;
-                    if (effReqLvl > 0 && cfg.heroLevel > 0 && cfg.heroLevel < effReqLvl) continue;
-                    if (effReqEne > 0 && curOrbEne > 0 && curOrbEne < effReqEne) continue;
+                    if (reqLvl > 0 && cfg.heroLevel > 0 && cfg.heroLevel < reqLvl) continue;
+                    if (reqEne > 0 && curOrbEne > 0 && curOrbEne < reqEne) continue;
                     if (!canHeroCurrentlyEquipByteObj(loginClient, cfg, orbObj, NULL, NULL)) continue;
                     candidateOrbSlot = (int)os;
                     candidateSkillId = skId;
-                    candidateOrbName = oName ?: [NSString stringWithFormat:@"SkillItem (%d:%d)", oCat, oSub];
+                    candidateOrbName = oName ?: [NSString stringWithFormat:@"Orb (12:%d)", oSub];
                     break;
                 }
 
@@ -32260,9 +31950,8 @@ static void hook_GameBootstrap_Update(void *self) {
                     ROLHumanPersona orbPersona = getHumanPersona(cfg);
                     if (s_pendingOrbSlot != candidateOrbSlot) {
                         s_pendingOrbSlot = candidateOrbSlot;
-                        // DK Build & DW Scroll: học ngay khi nhặt được và đủ yêu cầu!
-                        bool learnFast = (isDkAutoBuild(cfg) || rolGetHeroClass(cfg) == ROLHeroClass::DW);
-                        s_orbReadyToUseAt = learnFast ? now :
+                        // Chờ 1.8 - 4.4s tự nhiên như người chơi mở túi đồ đọc thông tin viên Ngọc trước khi bấm học
+                        s_orbReadyToUseAt = isDkAutoBuild(cfg) ? now :
                             now + rolHumanAsymRand(1.8, 4.4, orbPersona.seed ^ 0x0B12u) * orbPersona.tempoScale;
                     }
                     if (now >= s_orbReadyToUseAt && (now - s_lastOrbUseSentAt >= 3.8)) {
@@ -32468,8 +32157,8 @@ static void hook_GameBootstrap_Update(void *self) {
             bool inTownV = isInsideTownSafezone(curMapV, cfg.currentCoord);
             bool wantJewels = false;
             if (checkNeedsVaultStash(self, cfg, inTownV, &wantJewels)) {
-                ROL_Log(@"[ROLAuto Vault] 🏦 Phát hiện Jewels/Đồ hiếm -> Về Thợ Rương cất vào Hòm đồ (includeJewels=%d)!", (int)wantJewels);
-                s_vaultIncludeJewelsOnTrip = wantJewels;
+                ROL_Log(@"[ROLAuto Vault] 🏦 Phát hiện đồ Ex -> Về nhà tới Thợ Rương cất vào Thùng đồ (giữ Ngọc trong Balo)!");
+                s_vaultIncludeJewelsOnTrip = false;
                 s_vaultStashOnlyReturnHome = true;
                 s_vaultStashStage = 0;
                 s_vaultStashStartTime = 0;
@@ -32799,9 +32488,9 @@ static void hook_GameBootstrap_Update(void *self) {
     // CHỦ ĐỘNG GHÉ SHOP MUA TRANG BỊ (ELF: Noria Eo | DK: Thương nhân ngoài thành Lorencia) KHI ĐỦ ZEN & CHỈ SỐ:
     if (!isDead && cfg.isBotRunning && g_botState == ROLBotStateFarming &&
         !isStationaryHighLevelFarmer(cfg) && cfg.heroLevel > 0 && (cfg.heroLevel < 150 || isDkAutoBuild(cfg)) &&
-        (cfg.combatMode == 2 || cfg.farmerModeEnabled || cfg.isFarmer) &&
+        (cfg.combatMode == 2 || cfg.farmerModeEnabled || (cfg.isFarmer && isHeroDarkKnightClass(cfg))) &&
         now >= s_quiverEquipPauseUntil && (s_lastWarpTime <= 0 || now - s_lastWarpTime >= 15.0) &&
-        getHeroHpPercent() > 45.0f && (isHeroUsingBow(self) || isHeroDarkKnightClass(cfg) || rolIsMultiClassShopEngineActive(cfg))) {
+        getHeroHpPercent() > 45.0f && (isHeroUsingBow(self) || isHeroDarkKnightClass(cfg))) {
         static NSTimeInterval s_lastProactiveGearCheck = 0;
         if (now - s_lastProactiveGearCheck >= 12.0) {
             s_lastProactiveGearCheck = now;
@@ -32810,12 +32499,7 @@ static void hook_GameBootstrap_Update(void *self) {
             void *loginG = getLoginClient(self);
             int goldG = (loginG && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginG) : 0;
             bool hasUpgradedWpnG = hasHeroUpgradedWeapon(self, NULL);
-            if (rolIsMultiClassShopEngineActive(cfg)) {
-                if ((curMapIdxG == 0 || curMapIdxG == 2 || curMapIdxG == 51 || curMapIdxG == 30) && shouldVisitClassGearShop(self, cfg, now)) {
-                    beginGoingToClassGearShop(self, cfg, now, nil);
-                    goto run_main_fsm;
-                }
-            } else if (isDkAutoBuild(cfg)) {
+            if (isDkAutoBuild(cfg)) {
                 if ((curMapIdxG == 0 || curMapIdxG == 2) && shouldVisitClassGearShop(self, cfg, now)) {
                     beginGoingToClassGearShop(self, cfg, now, nil);
                     goto run_main_fsm;
@@ -33552,89 +33236,6 @@ run_main_fsm:
             }
             
             syncNativeHelperParty(self);
-
-            // ==============================================================================
-            // XỬ LÝ QUÁI LAG HIỂN THỊ (DESYNC GUARD - CHẠY AN TOÀN TRÊN LUỒNG UNITY):
-            // 1. Đủ 10 lần skill không chết -> Bỏ qua 20s & đổi ngay sang quái khác gần đó
-            // 2. Đủ 6 lần skill chưa chết -> Dịch 3-4 ô để nhử quái đuổi theo đồng bộ vị trí, rồi quay lại giết!
-            // ==============================================================================
-            s_desyncUnityNow = now;
-            try {
-                @try {
-                    rolResetDesyncGuardForMap(curMapForFarm);
-                    rolTickDesyncGuardOnUnityThread(self, cfg.currentCoord, now);
-                    if (s_desyncNeedTargetSwitch) {
-                        s_desyncNeedTargetSwitch = false;
-                        s_desyncLureActive = false;
-                        int altKey = rolFindAlternateMonsterKey(self, s_desyncSwitchFromKey, cfg.currentCoord);
-                        if (altKey >= 0) {
-                            clearBootstrapTargetLock(self);
-                            if (g_offset_helperTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_helperTarget) = altKey;
-                            if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_pendingTarget) = altKey;
-                            g_statusText = [NSString stringWithFormat:@"🔄 Quái cũ lag (10 lần không chết) -> Đổi sang quái mới (key=%d)!", altKey];
-                            ROL_Log(@"[ROLAuto DesyncGuard] ✅ Đã chuyển mục tiêu từ key=%d sang quái mới key=%d!", s_desyncSwitchFromKey, altKey);
-                        } else {
-                            s_desyncLureMobKey = s_desyncSwitchFromKey;
-                            s_desyncLureRequested = true;
-                        }
-                    }
-                    if (s_desyncLureRequested && !inTownSafeForFarm && cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0) {
-                        s_desyncLureRequested = false;
-                        int mobX = -1, mobY = -1;
-                        if (s_desyncLureMobKey >= 0 && g_offset_npcs > 0) {
-                            void *npcMgrL = *(void **)((uintptr_t)self + g_offset_npcs);
-                            if (npcMgrL && (uintptr_t)npcMgrL > 0x100000000 && NpcManager_TryGetTile) {
-                                NpcManager_TryGetTile(npcMgrL, s_desyncLureMobKey, &mobX, &mobY);
-                            }
-                        }
-                        static const int kLureDx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
-                        static const int kLureDy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
-                        TileCoord bestLure = { 0, 0 };
-                        float bestLureScore = -1e9f;
-                        int startDir = (int)arc4random_uniform(8);
-                        for (int distStep = 4; distStep >= 3 && bestLure.x <= 0; --distStep) {
-                            for (int k = 0; k < 8; ++k) {
-                                int dIdx = (startDir + k) % 8;
-                                int cx = cfg.currentCoord.x + kLureDx[dIdx] * distStep;
-                                int cy = cfg.currentCoord.y + kLureDy[dIdx] * distStep;
-                                if (cx < 4 || cx > 251 || cy < 4 || cy > 251) continue;
-                                TileCoord cand = { cx, cy };
-                                if (isInsideTownSafezone(curMapForFarm, cand)) continue;
-                                if (!SafeAStar::isRawWalkable(self, cx, cy)) continue;
-                                float sc = (mobX > 0 && mobY > 0) ? hypotf((float)(cx - mobX), (float)(cy - mobY)) : (float)distStep;
-                                if (sc > bestLureScore) {
-                                    bestLureScore = sc;
-                                    bestLure = cand;
-                                }
-                            }
-                        }
-                        if (bestLure.x > 0 && bestLure.y > 0) {
-                            s_desyncLureTarget = bestLure;
-                            s_desyncLureActive = true;
-                            s_desyncLureUntil = now + 2.3;
-                            clearBootstrapTargetLock(self);
-                            ROL_Log(@"[ROLAuto DesyncGuard] 🏃 Dịch chuyển 3-4 ô từ (%d,%d) -> (%d,%d) để kéo quái lag đuổi theo!",
-                                    cfg.currentCoord.x, cfg.currentCoord.y, bestLure.x, bestLure.y);
-                        }
-                    }
-                    if (s_desyncLureActive) {
-                        float dLure = hypotf((float)(cfg.currentCoord.x - s_desyncLureTarget.x),
-                                             (float)(cfg.currentCoord.y - s_desyncLureTarget.y));
-                        if (dLure <= 1.25f || now >= s_desyncLureUntil || inTownSafeForFarm) {
-                            s_desyncLureActive = false;
-                            releaseVirtualJoystick(self);
-                            ROL_Log(@"[ROLAuto DesyncGuard] ✅ Đã dịch xong tới (%d,%d) -> Quay lại tiêu diệt quái!",
-                                    cfg.currentCoord.x, cfg.currentCoord.y);
-                        } else {
-                            clearBootstrapTargetLock(self);
-                            stepTowardsTarget(self, cfg.currentCoord, s_desyncLureTarget);
-                            g_statusText = [NSString stringWithFormat:@"👻 Quái lag -> Dịch 3-4 ô (%d,%d) kéo quái đuổi theo...",
-                                            s_desyncLureTarget.x, s_desyncLureTarget.y];
-                            break;
-                        }
-                    }
-                } @catch (id ex) {}
-            } catch (...) {}
 
             // ==============================================================================
             // TỰ ĐỘNG GHI NHỚ BÃI ĐÁNH CUỐI CÙNG LÀM BÃI TRAIN MẶC ĐỊNH
@@ -35051,12 +34652,11 @@ run_main_fsm:
                             s_resolvedHpSlot = (slotHpSmall >= 0) ? slotHpSmall : ((slotHpMed >= 0) ? slotHpMed : slotHpLarge);
                         }
 
-                        // Tự động chọn loại bình Mana phù hợp với Class & Level (Nhỏ -> Vừa -> Lớn)!
-                        int effectiveMpTier = rolRecommendedMpPotionTier(cfg);
+                        // Phân giải Slot MP chuẩn xác theo cấu hình người dùng trên Tweak:
                         s_resolvedMpSmallSlot = slotMpSmall;
-                        if (effectiveMpTier == 2) { // Lớn
+                        if (cfg.mpType == 2) { // Lớn
                             s_resolvedMpSlot = (slotMpLarge >= 0) ? slotMpLarge : ((slotMpMed >= 0) ? slotMpMed : slotMpSmall);
-                        } else if (effectiveMpTier == 1) { // Vừa
+                        } else if (cfg.mpType == 1) { // Vừa
                             s_resolvedMpSlot = (slotMpMed >= 0) ? slotMpMed : ((slotMpSmall >= 0) ? slotMpSmall : slotMpLarge);
                         } else { // Nhỏ (0)
                             s_resolvedMpSlot = (slotMpSmall >= 0) ? slotMpSmall : ((slotMpMed >= 0) ? slotMpMed : slotMpLarge);
@@ -35522,7 +35122,7 @@ run_main_fsm:
                     // Tiện đường đang ở làng (Noria / Lorencia): nếu có đồ Ex hoặc túi chật -> ghé Thợ Rương cất vào Thùng đồ trước khi ra bãi!
                     bool wantVaultJewels = false;
                     if (checkNeedsVaultStash(self, cfg, true, &wantVaultJewels)) {
-                        s_vaultIncludeJewelsOnTrip = wantVaultJewels;
+                        s_vaultIncludeJewelsOnTrip = false;
                         s_vaultStashOnlyReturnHome = true;
                         s_vaultStashStage = 0;
                         s_vaultStashStartTime = 0;
@@ -35579,8 +35179,7 @@ run_main_fsm:
         // ==============================================================================
         case ROLBotStateGoingToGearShop: {
             int curMapIdx = getCurrentMapIndex(self);
-            if (curMapIdx == 30) curMapIdx = 51;
-            int expectedGearMap = (s_gearShopTargetMap == 0) ? 0 : ((s_gearShopTargetMap == 51) ? 51 : 3);
+            int expectedGearMap = (s_gearShopTargetMap == 0) ? 0 : 3;
             TileCoord gearNpcCoord = { 195, 124 };
             TileCoord gearNpcStand = { 194, 123 };
             NSString *gearNpcLabel = @"Eo the Craftsman (Noria)";
@@ -35600,7 +35199,7 @@ run_main_fsm:
                 }
                 if (now - s_gearLastWarpTry >= 5.0) {
                     s_gearLastWarpTry = now;
-                    int warpGearMove = (expectedGearMap == 0) ? 2 : ((expectedGearMap == 51) ? 31 : 3);
+                    int warpGearMove = (expectedGearMap == 0) ? 2 : 3;
                     ROL_Log(@"[ROLAuto GearShop] 🚀 Đang ở map %d != %d -> Warp (moveIndex=%d) để ghé %@!", curMapIdx, expectedGearMap, warpGearMove, gearNpcLabel);
                     executeWarp(self, warpGearMove);
                     s_lastWarpTime = now;
@@ -35759,7 +35358,6 @@ run_main_fsm:
 
             static bool s_gearShopCleanedThisVisit = false;
             static bool s_usingDkBuildShop = false;
-            static bool s_usingRolClassShop = false;
             static bool s_dkShopHadBuyFailure = false;
             TileCoord activeGearTile = { 195, 124 };
             TileCoord activeGearStand = { 194, 123 };
@@ -35781,7 +35379,6 @@ run_main_fsm:
                     s_lastBoughtGearBagSlot = -1;
                     s_gearShopCleanedThisVisit = false;
                     s_usingDkBuildShop = isDkAutoBuild(cfg);
-                    s_usingRolClassShop = (!s_usingDkBuildShop && rolIsMultiClassShopEngineActive(cfg));
                     s_dkShopHadBuyFailure = false;
                     s_gearInitialAmmoType = detectHeroAmmoType(self, (int)cfg.arrowType);
                     syncServerPosition(self, cfg.currentCoord, activeGearTile);
@@ -35840,26 +35437,6 @@ run_main_fsm:
                     }
                     s_gearShopCleanedThisVisit = true;
                     s_gearCleanOps = 0;
-                }
-
-                if (s_usingRolClassShop) {
-                    int plannedSlots[8];
-                    rolReadClassShopCatalog(self, login, cfg, s_gearShopTargetNpc,
-                                            (void **)((uintptr_t)itemsArray + 0x20), MIN(numItems, 120u), plannedSlots);
-                    s_gearPlanCount = 0;
-                    for (int grp = 0; grp < 8 && s_gearPlanCount < 10; ++grp) {
-                        int slot = plannedSlots[grp];
-                        if (slot < 0) continue;
-                        void *item = ((void **)((uintptr_t)itemsArray + 0x20))[slot];
-                        if (!isValidMuItemObject(item)) continue;
-                        int type = *(int16_t *)((uintptr_t)item + 0x10);
-                        int eqSlot = (grp == 7) ? -1 : grp;
-                        s_gearPlan[s_gearPlanCount++] = { slot, eqSlot, 0, type / 512, type % 512, false };
-                    }
-                    s_gearPlanCursor = 0;
-                    s_gearBuyingStage = s_gearPlanCount ? 2 : 3;
-                    s_lastGearActionTime = now;
-                    break;
                 }
 
                 if (s_usingDkBuildShop) {
@@ -36206,7 +35783,7 @@ run_main_fsm:
                         s_lastGearActionTime = now;
                     } else if (s_lastBuyFailed || (now - s_lastGearActionTime >= 1.5)) {
                         ROL_Log(@"[ROLAuto GearShop] Bỏ qua món [%d] (không đủ Zen hoặc đầy túi), chuyển món tiếp...", s_gearPlanCursor);
-                        if (s_usingDkBuildShop || s_usingRolClassShop) s_dkShopHadBuyFailure = true;
+                        if (s_usingDkBuildShop) s_dkShopHadBuyFailure = true;
                         s_gearWaitingResult = false;
                         s_lastBuyFailed = false;
                         s_gearPlanCursor++;
@@ -36255,7 +35832,7 @@ run_main_fsm:
                 if (login && MuLoginClient_SendNpcTalkClose) MuLoginClient_SendNpcTalkClose(login);
                 s_boughtCursor = 0;
                 s_lastGearActionTime = now;
-                s_gearBuyingStage = (s_boughtCount > 0 && !s_usingDkBuildShop && !s_usingRolClassShop) ? 4 : 5;
+                s_gearBuyingStage = (s_boughtCount > 0 && !s_usingDkBuildShop) ? 4 : 5;
                 g_statusText = (s_boughtCount > 0) ? @"🛡️ Đã đóng shop! Đang tự động mặc trang bị mới..." : [NSString stringWithFormat:@"🛡️ Đang đóng Shop %@...", activeGearLabel];
                 break;
             }
@@ -36374,38 +35951,6 @@ run_main_fsm:
 
                 int curGoldStage5 = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
                 s_lastGearShopGold = curGoldStage5;
-
-                if (s_usingRolClassShop) {
-                    rolMarkClassShopVisit(cfg, s_gearShopTargetNpc, now);
-                    if (s_dkShopHadBuyFailure) {
-                        rolMarkClassShopBuyFailed(cfg, s_gearShopTargetNpc, curGoldStage5);
-                    }
-                    s_dkShopHadBuyFailure = false;
-                    s_lastGearShopEmptyVisit = s_gearChainBoughtTotal == 0;
-                    s_gearChainBoughtTotal = 0;
-                    s_gearShopFailedOrTimedOut = false;
-                    int nextMap = 0;
-                    int curM5 = getCurrentMapIndex(self);
-                    if (curM5 == 30) curM5 = 51;
-                    int npc = rolIsMultiClassShopEngineActive(cfg) ? rolPickClassShopNpc(self, login, cfg, curM5, now, &nextMap) : -1;
-                    if (npc >= 0) {
-                        s_gearShopTargetNpc = npc;
-                        s_gearShopTargetMap = nextMap;
-                        rolMarkClassShopVisit(cfg, npc, now);
-                        g_botState = ROLBotStateGoingToGearShop;
-                    } else {
-                        rolEnsureActiveRouteApplied(cfg, NO);
-                        int tgtM5 = getMapIndexFromName(cfg.targetMapName);
-                        if (tgtM5 == 30) tgtM5 = 51;
-                        if (tgtM5 != curM5 && curGoldStage5 < 2000) {
-                            beginTempZenFarmForWarp(self, cfg, curM5, curGoldStage5, "ClassShopComplete");
-                        } else {
-                            g_botState = ROLBotStateNavigatingToSpot;
-                            g_statusText = @"✅ Đã ghé Shop Class nâng cấp đồ & phép, quay lại bãi!";
-                        }
-                    }
-                    break;
-                }
 
                 if (s_usingDkBuildShop) {
                     markDkBuildShopVisit(cfg, s_gearShopTargetNpc, now);
@@ -36738,16 +36283,10 @@ run_main_fsm:
                     beginGoingToSupplyNpc(self, cfg, now, @"🏦 Cất đồ xong -> Kiểm tra tiếp tế...");
                     return;
                 }
-                rolEnsureActiveRouteApplied(cfg, NO);
                 int curGoldV = MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
                 int curMapV = getCurrentMapIndex(self);
                 int targetMapV = getMapIndexFromName(cfg.targetMapName);
                 int moveIdxV = getMoveIndexForWarp(cfg.targetMapName, targetMapV, cfg.targetSpot);
-                if (cfg.combatMode == 2 && cfg.customPatrolWaypoints && cfg.customPatrolWaypoints.count > 0) {
-                    int routeMoveV = -1;
-                    rolResolveBestWarpForWaypoints(targetMapV, cfg.customPatrolWaypoints, &routeMoveV, NULL, NULL, NULL, NULL, NULL);
-                    if (routeMoveV >= 0) moveIdxV = routeMoveV;
-                }
                 if (targetMapV != curMapV && curGoldV < 2000) {
                     beginTempZenFarmForWarp(self, cfg, curMapV, curGoldV, "VaultComplete");
                     return;
@@ -36757,7 +36296,7 @@ run_main_fsm:
                     s_lastWarpTime = now;
                 }
                 g_botState = ROLBotStateNavigatingToSpot;
-                g_statusText = [NSString stringWithFormat:@"🏦 Đã cất %d Jewels/Đồ hiếm vào Hòm đồ! Quay lại bãi [%@]...", s_stashedCountThisVisit, cfg.targetMapName];
+                g_statusText = [NSString stringWithFormat:@"🏦 Đã cất %d đồ Ex vào Thùng! Quay lại bãi [%@]...", s_stashedCountThisVisit, cfg.targetMapName];
             };
 
             if (now - s_vaultStashStartTime > 38.0) {
@@ -41676,27 +41215,6 @@ static BOOL setup_game_hooks() {
     const MethodInfo *mOnGui = p_il2cpp_class_get_method_from_name(bootstrapClass, "OnGUI", 0);
     if (mOnGui && *(void **)mOnGui && !orig_GameBootstrap_OnGUI) {
         ROL_SafeHook(*(void **)mOnGui, (void *)hook_GameBootstrap_OnGUI, (void **)&orig_GameBootstrap_OnGUI, "GameBootstrap.OnGUI");
-    }
-    // Read-only diagnostic scan: log Skill/Magic/Impale/Mount/Effect method names once (zero hooks) so if the stock game binary crashes on remote Impale, we have exact method info in rol_debug.log.
-    if (p_il2cpp_class_get_methods && p_il2cpp_method_get_name) {
-        Il2CppClass *scanCls[3] = { bootstrapClass, loginClass, npcMgrClass };
-        const char *scanNames[3] = { "GameBootstrap", "MuLoginClient", "NpcManager" };
-        int logged = 0;
-        for (int ci = 0; ci < 3 && logged < 45; ++ci) {
-            if (!scanCls[ci]) continue;
-            void *it = NULL;
-            const MethodInfo *mi = NULL;
-            while ((mi = p_il2cpp_class_get_methods(scanCls[ci], &it)) != NULL && logged < 45) {
-                const char *mn = p_il2cpp_method_get_name(mi);
-                if (!mn) continue;
-                if (strstr(mn, "Impale") || strstr(mn, "Magic") || strstr(mn, "Vfx") || strstr(mn, "Effect") ||
-                    strstr(mn, "Mount") || strstr(mn, "Uniria") || strstr(mn, "OnSkill") || strstr(mn, "PlaySkill")) {
-                    uint32_t pc = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(mi) : 0;
-                    ROL_Log(@"[ROLDiag] %s.%s(%u) fn=%p", scanNames[ci], mn, pc, *(void **)mi);
-                    logged++;
-                }
-            }
-        }
     }
     g_hooks_installed = YES;
     ROL_Log(@"[ROLAuto] >>> GameBootstrap.Update HOOK INSTALLED SUCCESSFULLY! <<<");
