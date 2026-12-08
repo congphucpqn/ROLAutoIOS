@@ -402,9 +402,111 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
     return YES;
 }
 
+// Tạo lộ trình mặc định tích hợp sẵn theo từng Class + Level (Lv 1 -> 150+) với ngưỡng Level an toàn cho Auto & ưu tiên bãi đông quái!
+// VD: Lv 110–149 (gồm Lv 120) đánh tập trung tại Atlans 1 bãi đông quái; Lv 90–109 giữ chắc ở Devias 3/4.
+// CHỈ dùng làm fallback khi người dùng chưa vẽ lộ trình tùy chỉnh cho mốc level đó ở tab Lộ trình & Tuần tra.
+static NSDictionary *rolBuildDefaultClassRouteForLevel(ROLSettings *cfg, int level) {
+    if (!cfg || level <= 0) return nil;
+    NSString *heroCls = rolDetectHeroClassCode(cfg);
+    if (heroCls.length == 0) return nil;
+
+    int curMap = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
+    if (curMap == 30) curMap = 51;
+    void *login = g_bootstrapInstance ? getLoginClient(g_bootstrapInstance) : NULL;
+    int gold = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 999999;
+
+    BOOL isElf = [heroCls isEqualToString:@"ELF"];
+    BOOL isSum = [heroCls isEqualToString:@"SUM"];
+    BOOL isRanged = (isElf || [heroCls isEqualToString:@"DW"] || isSum);
+
+    int mapId = 0;
+    NSString *mapName = @"Lorencia";
+    NSString *tierTag = @"lv1_14";
+    int presetIdx = 1; // Lorencia
+    int sliceStart = 0, sliceCount = 0; // 0 = full preset
+
+    if (level < 27) {
+        if (isElf) {
+            mapId = 3; mapName = @"Noria"; presetIdx = 0;
+            tierTag = (level < 15) ? @"nor_inner" : @"nor_outer";
+            if (level < 15) { sliceStart = 0; sliceCount = 12; }
+        } else if (isSum && (curMap == 51 || gold >= 2000)) {
+            mapId = 51; mapName = @"Elbeland 1"; presetIdx = -1;
+            tierTag = (level < 15) ? @"elb_inner" : @"elb_outer";
+        } else {
+            mapId = 0; mapName = @"Lorencia"; presetIdx = 1;
+            tierTag = (level < 15) ? @"lor_inner" : @"lor_outer";
+            if (level < 15) { sliceStart = 0; sliceCount = 10; }
+        }
+    } else if (level < 40) {
+        mapId = 2; mapName = @"Devias 1"; presetIdx = 14; tierTag = @"d1";
+    } else if (level < 55) {
+        mapId = 2; mapName = @"Devias 2"; presetIdx = 15; tierTag = @"d2";
+    } else if (level < 90) {
+        mapId = 2;
+        if (isRanged) { mapName = @"Devias 4"; presetIdx = 3; tierTag = @"d4"; }
+        else { mapName = @"Devias 3"; presetIdx = 2; tierTag = @"d3"; }
+    } else if (level < 110) {
+        mapId = 2; mapName = @"Devias 3"; presetIdx = 16; tierTag = @"d34";
+    } else if (level < 150) {
+        // Lv 110–149 (gồm Lv 120): đánh tập trung tại Atlans 1 bãi đông quái, cực an toàn cho Auto!
+        mapId = 7; mapName = @"Atlans 1"; presetIdx = 4; tierTag = @"atl1";
+    } else if (level < 180) {
+        mapId = 7; mapName = @"Atlans 2"; presetIdx = 7; tierTag = @"atl2";
+    } else if (level < 220) {
+        mapId = 7; mapName = @"Atlans 3"; presetIdx = 9; tierTag = @"atl3";
+    } else if (level < 270) {
+        mapId = 8; mapName = @"Tarkan 1"; presetIdx = 10; tierTag = @"tk1";
+    } else if (level < 310) {
+        mapId = 33; mapName = @"Aida"; presetIdx = 12; tierTag = @"aida";
+    } else {
+        mapId = 10; mapName = @"Icarus"; presetIdx = 13; tierTag = @"ica";
+    }
+
+    // Nếu thiếu 2,000 Zen để Warp sang map mới -> tạm giữ ở map tân thủ hiện tại để farm Zen trước!
+    if (curMap >= 0 && curMap != mapId && gold < 2000) {
+        if (curMap == 3) { mapId = 3; mapName = @"Noria"; presetIdx = 0; sliceStart = 0; sliceCount = 0; tierTag = @"zen_nor"; }
+        else if (curMap == 51) { mapId = 51; mapName = @"Elbeland 1"; presetIdx = -1; tierTag = @"zen_elb"; }
+        else { mapId = 0; mapName = @"Lorencia"; presetIdx = 1; sliceStart = 0; sliceCount = 0; tierTag = @"zen_lor"; }
+    }
+
+    NSMutableArray *wps = [NSMutableArray array];
+    if (presetIdx == -1 && mapId == 51) {
+        // Elbeland 1–2 dense mob clusters (Thỏ Ma, Bướm Độc, Ma Sói)
+        static const TileCoord kElbDense[] = {
+            {52, 165}, {62, 155}, {65, 140}, {76, 148}, {72, 168}, {58, 178},
+            {44, 156}, {50, 138}, {70, 126}, {86, 136}, {94, 118}, {108, 92}
+        };
+        int cnt = (level < 15) ? 6 : 12;
+        for (int i = 0; i < cnt; i++) {
+            [wps addObject:@{ @"x": @(kElbDense[i].x), @"y": @(kElbDense[i].y) }];
+        }
+    } else if (presetIdx >= 0 && presetIdx < g_levelPatrolPresetCount) {
+        const ROLLevelPatrolPreset &pr = g_levelPatrolPresets[presetIdx];
+        int endIdx = (sliceCount > 0) ? MIN(pr.pointCount, sliceStart + sliceCount) : pr.pointCount;
+        for (int i = sliceStart; i < endIdx; i++) {
+            [wps addObject:@{ @"x": @(pr.points[i].x), @"y": @(pr.points[i].y) }];
+        }
+    }
+    if (wps.count == 0) return nil;
+
+    return @{
+        @"id": [NSString stringWithFormat:@"__builtin_%@_%@", heroCls, tierTag],
+        @"name": [NSString stringWithFormat:@"Chuẩn %@ (%@)", heroCls, mapName],
+        @"class": heroCls,
+        @"map_id": @(mapId),
+        @"map_name": mapName,
+        @"waypoints": wps
+    };
+}
+
 // Đảm bảo nhân vật luôn được gán đúng lộ trình (Auto khớp Class+Level hoặc Manual đang chọn ở tab Điều khiển), đặc biệt sau khi về Lorencia/Noria mua HP/MP!
+// LƯU Ý: Khi nhân vật đạt Lv 150 và đang săn vật phẩm Nhiệm Vụ Chuyển Chức (Q150), lộ trình bãi săn Q150 (Lost Tower / Atlans) luôn được ưu tiên hơn!
 static BOOL rolEnsureActiveRouteApplied(ROLSettings *cfg, BOOL triggerNavAndWarp) {
     if (!cfg) return NO;
+    if (isQ150HuntPriorityActive(cfg)) {
+        return NO;
+    }
     rolMigrateSavedRoutesClassToDK(cfg.customSavedRoutes);
     NSDictionary *targetRoute = nil;
     NSString *curActiveId = nil;
@@ -425,7 +527,12 @@ static BOOL rolEnsureActiveRouteApplied(ROLSettings *cfg, BOOL triggerNavAndWarp
     }
     if (cfg.autoSelectRouteByLevel) {
         if (cfg.heroLevel > 0) {
+            // Ưu tiên 1: Lộ trình người dùng tự vẽ khớp Class + Level
             targetRoute = rolFindMatchingSavedRouteForLevel(cfg, (int)cfg.heroLevel);
+            // Ưu tiên 2: Lộ trình chuẩn tích hợp sẵn theo Class + Level (Lv 1 -> 150+ cho mọi Class!)
+            if (!targetRoute) {
+                targetRoute = rolBuildDefaultClassRouteForLevel(cfg, (int)cfg.heroLevel);
+            }
         }
     }
     if (!targetRoute) return NO;
@@ -790,9 +897,9 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     };
     if (reqM == 0) {
         struct { const char *lbl; int x; int y; } lorNpcs[] = {
-            { "Amy", 134, 131 }, { "Alex", 63, 131 }, { "Herald", 183, 137 }
+            { "Amy", 134, 131 }, { "Pasi", 118, 113 }, { "Alex", 63, 131 }, { "Herald", 183, 137 }
         };
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             CGPoint pt = [self tileToViewPointX:lorNpcs[i].x y:lorNpcs[i].y];
             [[UIColor cyanColor] setFill];
             CGContextFillRect(ctx, CGRectMake(pt.x - 2.5, pt.y - 2.5, 5.0, 5.0));
