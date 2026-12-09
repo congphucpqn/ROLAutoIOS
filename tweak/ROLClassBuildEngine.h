@@ -963,18 +963,30 @@ static inline bool rolHeroHasStarterWeaponEquipped(void *login, ROLSettings *cfg
 }
 
 // Returns recommended Mana Potion tier: 0 = Small (14:4), 1 = Medium (14:5), 2 = Large (14:6)
+// - DW: cần bình to sớm (Lv 1-14 Nhỏ, Lv 15-39 Vừa, Lv 40+ Lớn)
+// - SUM: Lv 1-19 Nhỏ, Lv 20-59 Vừa, Lv 60+ Lớn
+// - MG / DL: tối đa bình Vừa (Lv 1-49 Nhỏ, Lv 50+ Vừa)
+// - DK / ELF: tối đa bình Vừa (Lv 1-59 Nhỏ, Lv 60+ Vừa — không bao giờ mua bình Lớn lãng phí!)
 static inline int rolRecommendedMpPotionTier(ROLSettings *cfg) {
     ROLHeroClass cls = rolGetHeroClass(cfg);
     int lv = cfg ? (int)cfg.heroLevel : 1;
-    if (rolIsMagicClass(cls)) {
-        if (lv >= 80) return 2; // Large Mana
-        if (lv >= 25) return 1; // Medium Mana
+    if (cls == ROLHeroClass::DW) {
+        if (lv >= 40) return 2; // Large Mana
+        if (lv >= 15) return 1; // Medium Mana
         return 0;               // Small Mana
     }
-    // DK / ELF / MG
-    if (lv >= 110) return 2; // Large Mana
-    if (lv >= 50) return 1;  // Medium Mana
-    return 0;                // Small Mana
+    if (cls == ROLHeroClass::SUM) {
+        if (lv >= 60) return 2; // Large Mana
+        if (lv >= 20) return 1; // Medium Mana
+        return 0;               // Small Mana
+    }
+    if (cls == ROLHeroClass::MG || cls == ROLHeroClass::DL) {
+        if (lv >= 50) return 1; // Max Medium Mana
+        return 0;               // Small Mana
+    }
+    // DK / ELF: max Medium Mana (never Large)
+    if (lv >= 60) return 1;     // Max Medium Mana
+    return 0;                   // Small Mana
 }
 
 // ==============================================================================

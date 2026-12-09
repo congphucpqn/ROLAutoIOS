@@ -7107,11 +7107,12 @@ static bool syncDkFarmerProfileIfNeeded(void *self, ROLSettings *cfg) {
 }
 
 static inline int getFarmerSupplyTierForLevel(int level) {
-    if (level >= 110) return 7;
-    if (level >= 80) return 6;
-    if (level >= 50) return 5;
+    if (level >= 80) return 8;
+    if (level >= 60) return 7;
+    if (level >= 50) return 6;
+    if (level >= 40) return 5;
     if (level >= 35) return 4;
-    if (level >= 25) return 3;
+    if (level >= 20) return 3;
     if (level >= 15) return 2;
     if (level >= 12) return 1;
     return 0;
@@ -7128,57 +7129,71 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     bool isSum = ([clsLow containsString:@"summon"] || [clsLow containsString:@"bloody"] || [clsLow containsString:@"dimension"] || [clsLow containsString:@"sum"]);
     bool isMg = ([clsLow containsString:@"gladiator"] || [clsLow containsString:@"duel"] || [clsLow containsString:@"mg"]);
     bool isDl = ([clsLow containsString:@"lord"] || [clsLow containsString:@"emperor"] || [clsLow containsString:@"dl"]);
-    bool isMagicHeavy = (isDw || isSum);
     NSString *clsTag = isElf ? @"ELF" : (isDw ? @"DW" : (isSum ? @"SUM" : (isMg ? @"MG" : (isDl ? @"DL" : @"DK"))));
 
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     BOOL userExplicitBuyHp = [defaults boolForKey:@"ROL_BuyHpExplicit"];
     BOOL userExplicitBuyMp = [defaults boolForKey:@"ROL_BuyMpExplicit"];
+    BOOL userExplicitMpType = [defaults boolForKey:@"ROL_MpTypeExplicit"];
+    BOOL userExplicitMpQty = [defaults boolForKey:@"ROL_MpQtyExplicit"];
     BOOL userExplicitBuyArrows = [defaults boolForKey:@"ROL_BuyArrowsExplicit"];
 
     if (!isAutoSupplyFarmer(cfg) && !forceApply) return false;
     int tier = getFarmerSupplyTierForLevel(lvl);
 
     NSString *heroKey = (cfg.characterName.length > 0) ? cfg.characterName : @"default";
-    NSString *tierPrefKey = [NSString stringWithFormat:@"ROL_FarmerSupplyTierV6_%@_%@", clsTag, heroKey];
+    NSString *tierPrefKey = [NSString stringWithFormat:@"ROL_FarmerSupplyTierV7_%@_%@", clsTag, heroKey];
     int lastAppliedTier = [defaults objectForKey:tierPrefKey] ? (int)[defaults integerForKey:tierPrefKey] : -1;
 
     if (!forceApply && lastAppliedTier == tier) {
         return false;
     }
 
-    // CHIẾN LƯỢC TIẾP TẾ THÔNG MINH CHO CẢ 6 CLASS (Ưu tiên MP phù hợp để train nhanh, TẮT mặc định HP vì set giáp shop đã đủ khỏe!):
-    // - HP: luôn mặc định TẮT trừ khi người dùng chủ động tick Mua Máu (userExplicitBuyHp).
+    // CHIẾN LƯỢC AUTO TIẾP TẾ THEO TỪNG CLASS (tick thủ công luôn GHI ĐÈ & được ưu tiên tuyệt đối!):
+    // - HP: mặc định TẮT (giáp set trong shop đã khỏe), trừ khi người dùng tick thủ công.
     // - MP:
-    //   + DW / SUM: bật mua Mana ngay từ Lv 1 (15 bình Nhỏ -> 30 -> 50 bình Vừa -> 100 bình Lớn) để spam phép liên tục!
-    //   + DK / MG / DL: Lv 1-11 dồn Zen mua vũ khí đầu; từ Lv 12+ bật Mana (15 bình Nhỏ -> 30 -> 60 bình Vừa/Lớn) nuôi skill!
-    //   + ELF: Lv 1-14 dồn Zen mua Cung/Tên; từ Lv 15+ bật Mana (15 bình Nhỏ -> 30 -> 60 bình Vừa/Lớn) nuôi Triple Shot / Ice Arrow!
-    // - Cung tên: CHỈ bật cho ELF!
+    //   + DW:  Lv 1-14 Nhỏ(15) -> Lv 15-39 Vừa(30/50) -> Lv 40+ Lớn(50/100) [cần bình to]
+    //   + SUM: Lv 1-19 Nhỏ(15/30) -> Lv 20-59 Vừa(30/50) -> Lv 60+ Lớn(50/100)
+    //   + MG / DL: Lv 1-11 TẮT -> Lv 12-49 Nhỏ(15/30) -> Lv 50+ Vừa(30/50) [MAX bình Vừa]
+    //   + DK:  Lv 1-11 TẮT -> Lv 12-59 Nhỏ(15/30) -> Lv 60+ Vừa(30/50) [MAX bình Vừa, không mua bình Lớn!]
+    //   + ELF: Lv 1-14 TẮT -> Lv 15-59 Nhỏ(15/30) -> Lv 60+ Vừa(30/50) [MAX bình Vừa, không mua bình Lớn!]
     BOOL targetBuyHp = NO;
     BOOL targetBuyMp = NO;
     int targetMpQty = 15;
     int targetMpType = 0; // 0=Nhỏ, 1=Vừa, 2=Lớn
 
-    if (isMagicHeavy) {
+    if (isDw) {
         targetBuyMp = YES;
         if (lvl >= 80) { targetMpQty = 100; targetMpType = 2; }
+        else if (lvl >= 40) { targetMpQty = 50; targetMpType = 2; }
+        else if (lvl >= 30) { targetMpQty = 50; targetMpType = 1; }
+        else if (lvl >= 15) { targetMpQty = 30; targetMpType = 1; }
+        else { targetMpQty = 15; targetMpType = 0; }
+    } else if (isSum) {
+        targetBuyMp = YES;
+        if (lvl >= 80) { targetMpQty = 100; targetMpType = 2; }
+        else if (lvl >= 60) { targetMpQty = 50; targetMpType = 2; }
         else if (lvl >= 35) { targetMpQty = 50; targetMpType = 1; }
-        else if (lvl >= 25) { targetMpQty = 30; targetMpType = 1; }
+        else if (lvl >= 20) { targetMpQty = 30; targetMpType = 1; }
         else if (lvl >= 15) { targetMpQty = 30; targetMpType = 0; }
+        else { targetMpQty = 15; targetMpType = 0; }
+    } else if (isMg || isDl) {
+        targetBuyMp = (lvl >= 12);
+        if (lvl >= 80) { targetMpQty = 50; targetMpType = 1; }
+        else if (lvl >= 50) { targetMpQty = 30; targetMpType = 1; }
+        else if (lvl >= 35) { targetMpQty = 30; targetMpType = 0; }
         else { targetMpQty = 15; targetMpType = 0; }
     } else if (isElf) {
         targetBuyMp = (lvl >= 15);
-        if (lvl >= 110) { targetMpQty = 60; targetMpType = 2; }
-        else if (lvl >= 80) { targetMpQty = 60; targetMpType = 1; }
-        else if (lvl >= 50) { targetMpQty = 30; targetMpType = 1; }
+        if (lvl >= 80) { targetMpQty = 50; targetMpType = 1; }
+        else if (lvl >= 60) { targetMpQty = 30; targetMpType = 1; }
         else if (lvl >= 40) { targetMpQty = 30; targetMpType = 0; }
         else { targetMpQty = 15; targetMpType = 0; }
     } else {
-        // DK, MG, DL
+        // DK: tối đa bình Vừa (1), không bao giờ tự chọn bình Lớn!
         targetBuyMp = (lvl >= 12);
-        if (lvl >= 110) { targetMpQty = 60; targetMpType = 2; }
-        else if (lvl >= 80) { targetMpQty = 60; targetMpType = 1; }
-        else if (lvl >= 50) { targetMpQty = 30; targetMpType = 1; }
+        if (lvl >= 80) { targetMpQty = 50; targetMpType = 1; }
+        else if (lvl >= 60) { targetMpQty = 30; targetMpType = 1; }
         else if (lvl >= 35) { targetMpQty = 30; targetMpType = 0; }
         else { targetMpQty = 15; targetMpType = 0; }
     }
@@ -7192,7 +7207,11 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     }
     if (!userExplicitBuyMp) {
         if (cfg.buyMp != targetBuyMp) { cfg.buyMp = targetBuyMp; changed = true; }
+    }
+    if (!userExplicitMpQty) {
         if (cfg.mpQuantity != targetMpQty) { cfg.mpQuantity = targetMpQty; changed = true; }
+    }
+    if (!userExplicitMpType) {
         if (cfg.mpType != targetMpType) { cfg.mpType = targetMpType; changed = true; }
     }
     if (!userExplicitBuyArrows) {
@@ -20872,12 +20891,13 @@ static bool checkNeedsSupplies(void *self, ROLSettings *cfg) {
     countBagGridFreeInfo(login, (int)cfg.heroLevel, &gridFreeCells, NULL, NULL, NULL);
     if (gridFreeCells >= 0 && gridFreeCells < emptyCount) emptyCount = gridFreeCells;
 
-    // Phép (DW / SUM): luôn mua Mana ngay từ Lv 1 khi hết bình và có đủ Zen (không bao giờ bị chặn ở Lv < 20)!
-    // Cận chiến / Cung (DK, MG, DL, ELF): chỉ hoãn mua Mana khi chưa có vũ khí đầu tiên ở Lv < 12; đã có vũ khí -> mua Mana bình phù hợp ngay!
+    // Nếu người dùng tự tick Mua Mana thủ công -> GHI ĐÈ Auto, không bao giờ hoãn mua Mana!
+    // Nếu đang ở chế độ Auto: DW/SUM mua Mana ngay từ Lv 1; DK/MG/DL/ELF chỉ hoãn nếu Lv < 12 chưa có vũ khí đầu tiên!
+    BOOL manualMpOverride = [[NSUserDefaults standardUserDefaults] boolForKey:@"ROL_BuyMpExplicit"];
     ROLHeroClass supCls = rolGetHeroClass(cfg);
     bool isMagicCasterSup = (supCls == ROLHeroClass::DW || supCls == ROLHeroClass::SUM);
     bool hasStarterWpn = rolHeroHasStarterWeaponEquipped(login, cfg);
-    bool deferMpEarlyLv = (!isMagicCasterSup && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpn);
+    bool deferMpEarlyLv = (!manualMpOverride && !isMagicCasterSup && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpn);
     if (cfg.heroLevel > 0 && cfg.heroLevel < 20 && shouldVisitClassGearShop(self, cfg, now)) {
         return false;
     }
@@ -20953,11 +20973,12 @@ static bool checkNeedsSuppliesInTown(void *self, ROLSettings *cfg) {
         if (!byteObj || (uintptr_t)byteObj < 0x100000000 || getItemTypeFromByteObj(byteObj) < 0) emptyCount++;
     }
     
-    // ĐANG Ở LÀNG: DW/SUM mua Mana ngay từ Lv 1; class cận chiến/cung chỉ hoãn nếu Lv < 12 chưa có vũ khí đầu tiên!
+    // ĐANG Ở LÀNG: tick thủ công Mua Mana luôn ghi đè Auto! DW/SUM mua ngay từ Lv 1; class cận chiến/cung chỉ hoãn Auto nếu Lv < 12 chưa có vũ khí đầu tiên!
+    BOOL manualMpOverrideTown = [[NSUserDefaults standardUserDefaults] boolForKey:@"ROL_BuyMpExplicit"];
     ROLHeroClass supClsTown = rolGetHeroClass(cfg);
     bool isMagicCasterTown = (supClsTown == ROLHeroClass::DW || supClsTown == ROLHeroClass::SUM);
     bool hasStarterWpnTown = rolHeroHasStarterWeaponEquipped(login, cfg);
-    bool deferMpEarlyLv = (!isMagicCasterTown && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpnTown);
+    bool deferMpEarlyLv = (!manualMpOverrideTown && !isMagicCasterTown && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpnTown);
     if (cfg.heroLevel > 0 && cfg.heroLevel < 20 && shouldVisitClassGearShop(self, cfg, now)) {
         return false;
     }
@@ -27771,37 +27792,45 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)hpTypeChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.hpType = seg.selectedSegmentIndex;
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyHpExplicit"];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:YES forKey:@"ROL_HpTypeExplicit"];
+    [ud synchronize];
     [cfg save];
-    ROL_Log(@"[ROLAuto] HP potion type set to: %ld", (long)cfg.hpType);
+    ROL_Log(@"[ROLAuto] HP potion type set manually (override Auto): %ld", (long)cfg.hpType);
 }
 
 - (void)hpQtyChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     int hpVals[] = { 15, 50, 100, 200 };
     cfg.hpQuantity = hpVals[seg.selectedSegmentIndex];
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyHpExplicit"];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:YES forKey:@"ROL_HpQtyExplicit"];
+    [ud synchronize];
     [cfg save];
     [self updateLiveInfo];
-    ROL_Log(@"[ROLAuto] HP purchase qty: %d", cfg.hpQuantity);
+    ROL_Log(@"[ROLAuto] HP purchase qty set manually (override Auto): %d", cfg.hpQuantity);
 }
 
 - (void)mpTypeChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.mpType = seg.selectedSegmentIndex;
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyMpExplicit"];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:YES forKey:@"ROL_MpTypeExplicit"];
+    [ud synchronize];
     [cfg save];
-    ROL_Log(@"[ROLAuto] MP potion type set to: %ld", (long)cfg.mpType);
+    ROL_Log(@"[ROLAuto] MP potion type set manually (override Auto): %ld", (long)cfg.mpType);
 }
 
 - (void)mpQtyChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     int mpVals[] = { 15, 50, 100, 200 };
     cfg.mpQuantity = mpVals[seg.selectedSegmentIndex];
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"ROL_BuyMpExplicit"];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:YES forKey:@"ROL_MpQtyExplicit"];
+    [ud synchronize];
     [cfg save];
     [self updateLiveInfo];
-    ROL_Log(@"[ROLAuto] MP purchase qty: %d", cfg.mpQuantity);
+    ROL_Log(@"[ROLAuto] MP purchase qty set manually (override Auto): %d", cfg.mpQuantity);
 }
 
 - (void)arrowTypeChanged:(UISegmentedControl *)seg {
@@ -33692,22 +33721,43 @@ run_main_fsm:
                 break;
             }
             
-            // Luôn giữ MU Helper BẬT trong suốt quá trình di chuyển (không bật tắt liên tục).
-            // Khi MU Helper đang chủ động đánh quái hoặc nhặt đồ trên đường đi, nhường nhịp ngắn để đánh/nhặt xong rồi tự đi tiếp!
-            static NSTimeInterval s_navHelperCombatYieldSince = 0;
+            // ƯU TIÊN ĐÁNH HẾT QUÁI TRÊN ĐƯỜNG ĐI RỒI MỚI DI CHUYỂN TIẾP:
+            // Khi đi ngoài thành (không phải lệnh Goto thủ công):
+            // 1. Nếu MU Helper đang đánh quái hoặc nhặt đồ -> DỪNG bước để đánh/nhặt xong hoàn toàn mới đi tiếp (không bỏ dở giữa chừng!)
+            // 2. Nếu phát hiện quái sống thoáng tầm nhìn (LOS) trong <= 6.0 ô -> dừng bước ngay cho MU Helper gốc khóa mục tiêu và tiêu diệt hết (chống kẹt sau 2.2s nếu quái không đánh được).
+            static NSTimeInterval s_navWaitMobEngageSince = 0;
+            static NSTimeInterval s_navBypassMobWaitUntil = 0;
             if (!s_manualGotoActive) {
                 ensureHelperRunning(self);
             }
             bool navHelperBusy = (!s_manualGotoActive && !inTownSafe && runNativeHelperAtPatrolSpot(self, player));
             if (navHelperBusy) {
-                if (s_navHelperCombatYieldSince == 0) s_navHelperCombatYieldSince = now;
-                if (now - s_navHelperCombatYieldSince < 10.0) {
-                    s_navCoordChangeTime = now;
-                    g_statusText = @"⚔️ MU Helper đang đánh quái / nhặt đồ trên đường đi...";
-                    break;
+                s_navWaitMobEngageSince = 0;
+                s_navBypassMobWaitUntil = 0;
+                s_navCoordChangeTime = now;
+                releaseVirtualJoystick(self);
+                g_statusText = @"⚔️ Đang dọn quái / nhặt đồ trên đường đi...";
+                break;
+            }
+            if (!s_manualGotoActive && !inTownSafe && now >= s_navBypassMobWaitUntil) {
+                int roadMobKey = -1;
+                TileCoord roadMobCoord = { 0, 0 };
+                int roadMobs = scanMonstersNearHero(self, cfg.currentCoord, 6.0f, &roadMobKey, &roadMobCoord);
+                if (roadMobs > 0 && roadMobKey >= 0 && SafeAStar::hasLineOfSight(self, cfg.currentCoord, roadMobCoord, false)) {
+                    if (s_navWaitMobEngageSince <= 0) s_navWaitMobEngageSince = now;
+                    if (now - s_navWaitMobEngageSince < 2.2) {
+                        s_navCoordChangeTime = now;
+                        releaseVirtualJoystick(self);
+                        if (player && PlayerController_Halt) PlayerController_Halt(player);
+                        g_statusText = [NSString stringWithFormat:@"⚔️ Gặp %d quái trên đường -> Dừng đánh sạch trước khi đi...", roadMobs];
+                        break;
+                    } else {
+                        s_navWaitMobEngageSince = 0;
+                        s_navBypassMobWaitUntil = now + 2.5;
+                    }
+                } else {
+                    s_navWaitMobEngageSince = 0;
                 }
-            } else {
-                s_navHelperCombatYieldSince = 0;
             }
             g_statusText = (s_denseRouteCount > 0 && g_corridorStepIdx >= 0 && g_corridorStepIdx <= s_bestDestWpIdx)
                 ? [NSString stringWithFormat:@"Hành lang ngắn [%d/%d]: (%d, %d)...", g_corridorStepIdx, s_bestDestWpIdx, targetWp.x, targetWp.y]
@@ -34500,7 +34550,7 @@ run_main_fsm:
                             }
                             bool skipCrowded = (s_scoutWpCompSince > 0 && (now - s_scoutWpCompSince >= 8.0));
                             bool skipEmpty = (now - s_scoutWpArrivedAt >= 14.0 && now - s_scoutWpLastMobAt >= 14.0);
-                            bool skipSparse = (now - s_scoutWpArrivedAt >= 32.0 && now - s_scoutWpLastMultiMobAt >= 32.0);
+                            bool skipSparse = (liveMobsNear8 == 0 && now - s_scoutWpArrivedAt >= 32.0 && now - s_scoutWpLastMultiMobAt >= 32.0);
                             if (skipCrowded || skipEmpty || skipSparse) {
                                 advancePatrolStationIndex(cfg, numWps);
                                 TileCoord nxtSkip;
@@ -34547,15 +34597,44 @@ run_main_fsm:
                     }
                 }
 
+                static NSTimeInterval s_patrolWaitMobEngageSince = 0;
+                static NSTimeInterval s_patrolBypassMobWaitUntil = 0;
                 if (!cruisingForward && !scoutJustSkipped && runNativeHelperAtPatrolSpot(self, player)) {
                     s_humanProgressTime = now;
+                    s_patrolWaitMobEngageSince = 0;
+                    s_patrolBypassMobWaitUntil = 0;
+                    releaseVirtualJoystick(self);
                     if (eligibleForSpotScout && !s_scoutLocked) {
                         int remMin = MAX(1, (int)ceil((s_scoutDurationSec - (now - s_scoutStartedAt)) / 60.0));
                         g_statusText = [NSString stringWithFormat:@"🔭 Trinh sát [%d/%d] (khóa sau ~%dp) | Quái: %d", s_patrolStationIdx + 1, numWps, remMin, liveMobsNear8];
                     } else {
-                        g_statusText = [NSString stringWithFormat:@"MU Helper tại trạm [%d/%d]", s_patrolStationIdx + 1, numWps];
+                        g_statusText = [NSString stringWithFormat:@"⚔️ Đang dọn quái tại trạm [%d/%d]", s_patrolStationIdx + 1, numWps];
                     }
                     break;
+                }
+
+                // ƯU TIÊN ĐÁNH HẾT QUÁI RỒI MỚI DI CHUYỂN & GẶP QUÁI TRÊN ĐƯỜNG ĐÁNH LUÔN:
+                // Khi quái vừa chết (_helperTarget mới về -1) hoặc trên đường đi tới trạm tiếp theo bắt gặp quái sống thoáng tầm nhìn (LOS) trong <= 6.2 ô:
+                // Dừng bước ngay để MU Helper gốc khóa mục tiêu và đánh sạch đàn quái trước khi đi tiếp (chống kẹt sau 2.2s nếu quái bị chắn góc/không đánh được).
+                if (!cruisingForward && !scoutJustSkipped && now >= s_patrolBypassMobWaitUntil) {
+                    int patMobKey = -1;
+                    TileCoord patMobCoord = { 0, 0 };
+                    int patMobsNear = scanMonstersNearHero(self, cfg.currentCoord, 6.2f, &patMobKey, &patMobCoord);
+                    if (patMobsNear > 0 && patMobKey >= 0 && SafeAStar::hasLineOfSight(self, cfg.currentCoord, patMobCoord, false)) {
+                        if (s_patrolWaitMobEngageSince <= 0) s_patrolWaitMobEngageSince = now;
+                        if (now - s_patrolWaitMobEngageSince < 2.2) {
+                            s_humanProgressTime = now;
+                            releaseVirtualJoystick(self);
+                            if (player && PlayerController_Halt) PlayerController_Halt(player);
+                            g_statusText = [NSString stringWithFormat:@"⚔️ Dọn nốt %d quái trước khi sang trạm [%d/%d]...", patMobsNear, s_patrolStationIdx + 1, numWps];
+                            break;
+                        } else {
+                            s_patrolWaitMobEngageSince = 0;
+                            s_patrolBypassMobWaitUntil = now + 2.5;
+                        }
+                    } else {
+                        s_patrolWaitMobEngageSince = 0;
+                    }
                 }
 
                 // 4. DI CHUYỂN TUẦN TRA TỰ NHIÊN THEO CÁ TÍNH TỪNG NHÂN VẬT (LỆCH PHA NHỊP NGHỈ + TỐI ƯU EXP/H)
@@ -35463,8 +35542,10 @@ run_main_fsm:
                             s_resolvedHpSlot = (slotHpSmall >= 0) ? slotHpSmall : ((slotHpMed >= 0) ? slotHpMed : slotHpLarge);
                         }
 
-                        // Tự động chọn loại bình Mana phù hợp với Class & Level (Nhỏ -> Vừa -> Lớn)!
-                        int effectiveMpTier = rolRecommendedMpPotionTier(cfg);
+                        // ƯU TIÊN TUYỆT ĐỐI lựa chọn loại bình Mana thủ công của người dùng (ROL_MpTypeExplicit);
+                        // nếu người dùng chưa chọn tay thì mới tự động chọn cỡ bình theo từng Class & Level!
+                        BOOL userExplicitMpTypeShop = [[NSUserDefaults standardUserDefaults] boolForKey:@"ROL_MpTypeExplicit"];
+                        int effectiveMpTier = userExplicitMpTypeShop ? (int)cfg.mpType : rolRecommendedMpPotionTier(cfg);
                         s_resolvedMpSmallSlot = slotMpSmall;
                         if (effectiveMpTier == 2) { // Lớn
                             s_resolvedMpSlot = (slotMpLarge >= 0) ? slotMpLarge : ((slotMpMed >= 0) ? slotMpMed : slotMpSmall);
@@ -35754,10 +35835,11 @@ run_main_fsm:
                 bool deferExtraArrowsForGear = allowBuyArrowsNow && shouldDeferExtraArrowsForGearShop(g_bootstrapInstance, cfg, currentArrows, targetArrowQty, curGold, now);
                 bool bagNeeds2x3Headroom = (currentArrows >= 18 && login && findEmpty2x3BagSlot(login, 0) < 0);
                 bool needMinArrowsFirst = (allowBuyArrowsNow && currentArrows < minSafeArrows && !s_arrowFullThisVisit);
+                BOOL manualMpOverrideShop = [[NSUserDefaults standardUserDefaults] boolForKey:@"ROL_BuyMpExplicit"];
                 ROLHeroClass buyClsShop = rolGetHeroClass(cfg);
                 bool isMagicCasterShop = (buyClsShop == ROLHeroClass::DW || buyClsShop == ROLHeroClass::SUM);
                 bool hasStarterWpnShop = rolHeroHasStarterWeaponEquipped(login, cfg);
-                bool deferMpBuyEarlyLv = (!isMagicCasterShop && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpnShop);
+                bool deferMpBuyEarlyLv = (!manualMpOverrideShop && !isMagicCasterShop && cfg.heroLevel > 0 && cfg.heroLevel < 12 && !hasStarterWpnShop);
                 bool needMpNow = (!deferMpBuyEarlyLv && cfg.buyMp && currentMp < targetMpQty && !s_mpFullThisVisit);
                 bool needHpNow = (cfg.buyHp && currentHp < targetHpQty && !s_hpFullThisVisit);
                 bool needMoreArrowsNow = (!deferExtraArrowsForGear && !bagNeeds2x3Headroom && allowBuyArrowsNow && currentArrows < targetArrowQty && !s_arrowFullThisVisit);
@@ -35799,10 +35881,11 @@ run_main_fsm:
                         break;
                     }
                 }
-                // 2. TIẾP THEO LÀ MANA POTION (Mua đủ 5 bình (3) = 15 lọ trước khi tên lấp đầy balo)
+                // 2. TIẾP THEO LÀ MANA POTION (Mua đúng cỡ bình đã chọn thủ công hoặc cỡ bình Auto theo Class; chỉ hạ bình nhỏ nếu thực sự thiếu Zen sau 3 lần mua lỗi!)
                 else if (needMpNow) {
+                    BOOL userExplicitMpTypeBuy = [[NSUserDefaults standardUserDefaults] boolForKey:@"ROL_MpTypeExplicit"];
                     int mpSlot = (s_resolvedMpSlot >= 0) ? s_resolvedMpSlot : (cfg.mpType == 0 ? 12 : (cfg.mpType == 1 ? 13 : 14));
-                    if ((curGold < 800 || s_consecutiveBuyFails >= 2) && s_resolvedMpSmallSlot >= 0) {
+                    if (((!userExplicitMpTypeBuy && curGold < 800) || s_consecutiveBuyFails >= 3) && s_resolvedMpSmallSlot >= 0) {
                         mpSlot = s_resolvedMpSmallSlot;
                     }
                     s_lastPendingBuyCategory = 2;
@@ -35814,10 +35897,11 @@ run_main_fsm:
                                     currentMp, targetMpQty, (currentMp + 2) / 3, (targetMpQty + 2) / 3];
                     break;
                 }
-                // 3. TIẾP THEO LÀ HP POTION (Mua đủ 5 bình (3) = 15 lọ cho Farmer Lv 20-39)
+                // 3. TIẾP THEO LÀ HP POTION (Ưu tiên tuyệt đối cỡ bình HP người dùng đã chọn thủ công!)
                 else if (needHpNow) {
+                    BOOL userExplicitHpTypeBuy = [[NSUserDefaults standardUserDefaults] boolForKey:@"ROL_HpTypeExplicit"];
                     int hpSlot = (s_resolvedHpSlot >= 0) ? s_resolvedHpSlot : (cfg.hpType == 0 ? 9 : (cfg.hpType == 1 ? 10 : 11));
-                    if ((curGold < 800 || s_consecutiveBuyFails >= 2) && s_resolvedHpSmallSlot >= 0) {
+                    if (((!userExplicitHpTypeBuy && curGold < 800) || s_consecutiveBuyFails >= 3) && s_resolvedHpSmallSlot >= 0) {
                         hpSlot = s_resolvedHpSmallSlot;
                     }
                     s_lastPendingBuyCategory = 3;
