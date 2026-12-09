@@ -160,6 +160,11 @@ struct DkGear {
     int category() const { return type < 0 ? -1 : type / 512; }
     int subtype() const { return type < 0 ? -1 : type % 512; }
     bool kriss() const { return type == 0; }
+    bool blade() const { return category() == 0 && subtype() == 5; }
+    bool oneHandSword() const { return eligible && category() == 0 && !twoHands && !kriss(); }
+    bool isBladeOrStronger1H() const {
+        return oneHandSword() && (blade() || subtype() >= 8 || excellent || itemLevel >= 6);
+    }
     bool spear() const { return category() == 3; }
     bool mainWeapon() const {
         return eligible && skill && category() >= 0 && category() <= 3 &&
@@ -360,6 +365,27 @@ static bool isBetterDkWeapon(const DkGear &candidate, const DkGear &current, boo
     if (candidate.damage >= 0 && current.damage >= 0 && candidate.damage != current.damage) {
         return candidate.damage > current.damage;
     }
+    if (candidate.option != current.option && candidate.itemLevel == current.itemLevel && candidate.type == current.type) {
+        return candidate.option > current.option;
+    }
+    return candidate.quality > current.quality;
+}
+
+static bool isBetterDkOffhandSword(const DkGear &candidate, const DkGear &current, int heroLevel) {
+    if (!candidate.oneHandSword()) return false;
+    if (current.type < 0) return true;
+    // Từ Lv 20+ (sang Devias đánh 2 kiếm 1 tay): bất kỳ kiếm 1 tay nào (nhất là Blade) luôn hơn Kriss!
+    if (current.kriss()) return (heroLevel >= 20 || candidate.blade() || candidate.excellent || candidate.subtype() >= 8);
+    if (!current.oneHandSword()) return true;
+    if (current.excellent && !candidate.excellent) return false;
+    if (candidate.excellent && !current.excellent) {
+        if (candidate.damage >= 0 && current.damage >= 0) return candidate.damage >= current.damage;
+        return true;
+    }
+    if (candidate.damage >= 0 && current.damage >= 0 && candidate.damage != current.damage) {
+        return candidate.damage > current.damage;
+    }
+    if (candidate.blade() && !current.blade() && current.subtype() < 8) return true;
     if (candidate.option != current.option && candidate.itemLevel == current.itemLevel && candidate.type == current.type) {
         return candidate.option > current.option;
     }
@@ -875,8 +901,9 @@ static bool equipDkBuildGear(void *login, ROLSettings *cfg, NSTimeInterval now, 
     };
     DkGear main = at(0), offhand = at(1);
     DkGear bestWeapon = main, bestArmor[5] = {};
-    int weaponSlot = -1, krissSlot = -1, armorSlot[5] = {-1, -1, -1, -1, -1};
+    int weaponSlot = -1, krissSlot = -1, offSwordSlot = -1, armorSlot[5] = {-1, -1, -1, -1, -1};
     DkGear bestKriss = offhand.kriss() ? offhand : DkGear{};
+    DkGear bestOffSword = offhand.oneHandSword() ? offhand : offhand;
     for (int slot = 2; slot <= 6; ++slot) bestArmor[slot - 2] = at(slot);
     bool prefer2H = rolIsHeroTwoHandedPath(cfg);
     for (uint32_t slot = 1; slot < inventory.count; ++slot) {
@@ -889,7 +916,15 @@ static bool equipDkBuildGear(void *login, ROLSettings *cfg, NSTimeInterval now, 
             weaponSlot = (int)slot;
         }
         if (slot < 12) continue;
-        if (item.kriss() && (!offhand.excellent || item.excellent)) {
+        // Ưu tiên gắn kiếm 1 tay tốt nhất (Blade 0:5, kiếm Exc/kiếm rơi xịn) vào tay phụ (slot 1) khi cầm vũ khí 1 tay!
+        if (!main.twoHands && item.oneHandSword() && (int)slot != weaponSlot) {
+            if (isBetterDkOffhandSword(item, bestOffSword, inventory.level)) {
+                bestOffSword = item;
+                offSwordSlot = (int)slot;
+            }
+        }
+        // Kriss CHỈ dùng tới Lv < 20 (sang Devias Lv 20+ dùng 2 kiếm 1 tay như đôi Blade, không gắn lại Kriss!)
+        if (inventory.level < 20 && !offhand.oneHandSword() && item.kriss() && (!offhand.excellent || item.excellent)) {
             bool betterKriss = !bestKriss.kriss() ||
                                (item.excellent && !bestKriss.excellent) ||
                                (item.excellent == bestKriss.excellent && item.quality > bestKriss.quality);
@@ -907,7 +942,10 @@ static bool equipDkBuildGear(void *login, ROLSettings *cfg, NSTimeInterval now, 
     if (weaponSlot >= 0) {
         return startSwap(weaponSlot, 0, bestWeapon, bestWeapon.twoHands && weaponSlot != 1);
     }
-    if (!main.twoHands && krissSlot >= 0) {
+    if (!main.twoHands && offSwordSlot >= 0) {
+        return startSwap(offSwordSlot, 1, bestOffSword, false);
+    }
+    if (!main.twoHands && inventory.level < 20 && krissSlot >= 0) {
         return startSwap(krissSlot, 1, bestKriss, false);
     }
     for (int armor = 0; armor < 5; ++armor) {
@@ -1110,11 +1148,17 @@ struct DkOwnedGearSummary {
         return (tier > 3); // Brass(4), Plate(5), Dragon(7), Black Dragon(9), Phoenix(11), Great Dragon(13)...
     }
 
+    int heroLevel = 1;
+    int countBladeOrBetter1H = 0;
+    DkGear bestOffhand1H;
+
     explicit DkOwnedGearSummary(const DkInventory &inventory) {
+        heroLevel = inventory.level > 0 ? inventory.level : 1;
         if (!inventory.items) return;
         for (int i = 0; i < 7; ++i) equipped[i] = readDkGearPacket(inventory.items[i]);
         if (equipped[0].category() >= 0 && equipped[0].category() <= 3) hasAnyWeapon = true;
         if (equipped[0].mainWeapon()) bestWeapon = equipped[0];
+        if (equipped[1].oneHandSword()) bestOffhand1H = equipped[1];
         if (equipped[0].type >= 0 && (equipped[0].excellent || equipped[0].itemLevel >= 6)) {
             hasHighMainWeapon = true;
         }
@@ -1130,6 +1174,10 @@ struct DkOwnedGearSummary {
             if (item.kriss()) hasKriss = true;
             if (item.category() >= 0 && item.category() <= 3) hasAnyWeapon = true;
             if (!inventory.canPlan(item)) continue;
+            if (item.isBladeOrStronger1H()) countBladeOrBetter1H++;
+            if (item.oneHandSword() && isBetterDkOffhandSword(item, bestOffhand1H, heroLevel)) {
+                bestOffhand1H = item;
+            }
             if (item.mainWeapon()) {
                 if (item.tier >= DkWeaponTier::SerpentSpear) hasSerpentOrHigher = true;
                 if (isBetterDkWeapon(item, bestWeapon)) bestWeapon = item;
@@ -1146,15 +1194,26 @@ struct DkOwnedGearSummary {
     bool prefer2H = false;
     bool wantsGroup(int group) const {
         if (group == 0) {
-            // Chỉ cần mua Kriss ở Hanzo khi đi nhánh 1H, chưa có Kriss, chưa vượt mốc Serpent Spear, chưa cầm vũ khí 2 tay hoặc vũ khí +6/Exc.
-            return !prefer2H && !hasKriss && !hasSerpentOrHigher && !hasHighMainWeapon && !(bestWeapon.mainWeapon() && bestWeapon.twoHands);
+            if (prefer2H || hasSerpentOrHigher || (bestWeapon.mainWeapon() && bestWeapon.twoHands)) return false;
+            if (heroLevel < 20) {
+                // Lv < 20 nhánh 1H: mua 1 cây Kriss cầm tay phụ
+                return !hasKriss && !hasHighMainWeapon;
+            }
+            // Lv >= 20 (Devias) nhánh 1H: bỏ Kriss, mua thanh Blade (0:5) thứ 2 cầm tay phụ nếu chưa đủ đôi Blade / kiếm 1 tay mạnh hơn!
+            return !equipped[1].isBladeOrStronger1H() && countBladeOrBetter1H < 2;
         }
         if (group == 1) {
-            return !hasSerpentOrHigher && !hasHighMainWeapon;
+            // Serpent Spear 2H tại Alex CHỈ dành cho nhánh vũ khí 2 tay (nhánh 1 tay dùng đôi Blade -> kiếm 1 tay rơi ngon hơn!)
+            return prefer2H && !hasSerpentOrHigher && !hasHighMainWeapon;
         }
         if (group == 2) {
-            // Chỉ mua 1 lần Vũ khí khởi đầu (+Skill) tốt nhất hiện dùng được, KHÔNG chạy về Hanzo mua lắt nhắt từng cây vũ khí cấp thấp!
-            return !hasSerpentOrHigher && !hasHighMainWeapon && !bestWeapon.mainWeapon();
+            if (hasSerpentOrHigher || hasHighMainWeapon) return false;
+            if (!prefer2H && heroLevel >= 20) {
+                // Lv >= 20 nhánh 1H: nâng cấp tay chính lên Blade (max kiếm 1 tay trong shop Hanzo) nếu chưa cầm Blade trở lên!
+                return !bestWeapon.isBladeOrStronger1H();
+            }
+            // Lv < 20 (hoặc nhánh 2H): chỉ mua 1 lần Vũ khí khởi đầu (+Skill) tốt nhất hiện dùng được
+            return !bestWeapon.mainWeapon();
         }
         if (group >= 3 && group < kDkOfferCount) {
             int part = group - 3;
@@ -1165,9 +1224,17 @@ struct DkOwnedGearSummary {
 
     bool wantsOffer(int group, const DkGear &item) const {
         if (!wantsGroup(group)) return false;
-        if (group == 0) return item.kriss();
+        if (group == 0) {
+            if (heroLevel < 20) return item.kriss();
+            return item.oneHandSword() && item.skill && (item.blade() || isBetterDkOffhandSword(item, equipped[1], heroLevel));
+        }
         if (group == 1) return item.mainWeapon() && item.tier == DkWeaponTier::SerpentSpear;
-        if (group == 2) return isBetterDkWeapon(item, bestWeapon, prefer2H);
+        if (group == 2) {
+            if (!prefer2H && heroLevel >= 20) {
+                return item.oneHandSword() && item.skill && (item.blade() || isBetterDkWeapon(item, bestWeapon, false));
+            }
+            return isBetterDkWeapon(item, bestWeapon, prefer2H);
+        }
         if (group >= 3 && group < kDkOfferCount) {
             int part = group - 3;
             return item.scale() && item.category() == 7 + part && isBetterDkArmor(item, bestArmor[part]);
@@ -1257,10 +1324,10 @@ static bool selectBestShopPlans(const DkInventory &inventory, const DkOwnedGearS
         if (offer.gear.price > 0 && gold >= 0 && gold < offer.gear.price) continue;
 
         bool equippableNow = inventory.canEquip(offer.gear);
-        // For starter swords (group 2): only buy when currently equippable (avoid filling bag with starter swords we can't wield yet).
-        // For Kriss (0), Serpent Spear (1), and Scale armor (3..7): buy when equippable, or when close enough (missing <= 15) if we have Zen.
-        if (group == 2 && !equippableNow) continue;
-        if (group != 2 && !equippableNow && inventory.missing(offer.gear) > 15) continue;
+        // For starter swords / Lv20+ dual Blade (group 2, and group 0 when Lv>=20): only buy when currently equippable!
+        // For Kriss (0 at Lv<20), Serpent Spear (1), and Scale armor (3..7): buy when equippable or close (missing <= 15).
+        if ((group == 2 || (group == 0 && owned.heroLevel >= 20)) && !equippableNow) continue;
+        if (group != 2 && !(group == 0 && owned.heroLevel >= 20) && !equippableNow && inventory.missing(offer.gear) > 15) continue;
 
         if (shopSlots[group] < 0) {
             shopSlots[group] = offer.slot;
@@ -1268,7 +1335,7 @@ static bool selectBestShopPlans(const DkInventory &inventory, const DkOwnedGearS
             any = true;
             continue;
         }
-        if (group == 2) {
+        if (group == 2 || (group == 0 && owned.heroLevel >= 20)) {
             if (isBetterDkWeapon(offer.gear, chosen[group], owned.prefer2H)) {
                 shopSlots[group] = offer.slot;
                 chosen[group] = offer.gear;
@@ -1319,13 +1386,18 @@ static int pickDkBuildShop(void *login, ROLSettings *cfg, int map, int gold, NST
 
         // Ngưỡng Zen theo từng mốc xa nhau để cày cấp & gom Zen trước, về mua 1 lần nhiều món:
         // - Mốc 1 (Hanzo - Vũ khí khởi đầu + Kriss): tích đủ >= 8,000 Zen (hoặc >= 5,000 nếu Lv >= 6)
+        // - Mốc 1B (Hanzo Lv 20+ nhánh 1H - Đôi Blade): tích đủ >= 25,000 Zen (Lorencia) / >= 40,000 Zen (từ Devias) để mua trọn đôi 1 lượt!
         // - Mốc 2 (Herald - Gom giáp Scale theo đợt): tích đủ >= 35,000 Zen (tại Lorencia) / >= 45,000 Zen (từ map khác)
-        // - Mốc 3 (Alex - Nhảy thẳng lên Serpent Spear): tích đủ >= 45,000 Zen (tại Lorencia) / >= 60,000 Zen (từ map khác)
+        // - Mốc 3 (Alex nhánh 2H - Nhảy thẳng lên Serpent Spear): tích đủ >= 45,000 Zen (tại Lorencia) / >= 60,000 Zen (từ map khác)
         int minGoldForShop = 8000;
         if (shopIdx == 0) {
-            minGoldForShop = (owned.wantsGroup(2) || owned.wantsGroup(0))
-                ? ((inventory.level >= 6) ? 5000 : 8000)
-                : (map == 0 ? 35000 : 45000);
+            if (!owned.prefer2H && inventory.level >= 20 && (owned.wantsGroup(0) || owned.wantsGroup(2))) {
+                minGoldForShop = (map == 0 ? 25000 : 40000);
+            } else {
+                minGoldForShop = (owned.wantsGroup(2) || owned.wantsGroup(0))
+                    ? ((inventory.level >= 6) ? 5000 : 8000)
+                    : (map == 0 ? 35000 : 45000);
+            }
         } else if (shopIdx == 2) {
             minGoldForShop = (map == 0 ? 35000 : 45000);
         } else if (shopIdx == 1) {
@@ -1382,13 +1454,20 @@ static void readDkBuildShop(void *login, ROLSettings *cfg, int npc, void **items
     for (uint32_t slot = 0; slot < count && catalog.count < kDkMaxShopOffers; ++slot) {
         DkGear item = readDkGear(items[slot]);
         if (!inventory.canPlan(item)) continue;
-        int group = -1;
-        if (npc == 251 && item.kriss()) group = 0;
-        else if (npc == 230 && item.mainWeapon() && item.tier == DkWeaponTier::SerpentSpear) group = 1;
-        else if (npc == 251 && item.mainWeapon()) group = 2;
-        else if (item.scale()) group = 3 + (item.category() - 7);
-        if (group < 0) continue;
-        catalog.offers[catalog.count++] = { item, (int)slot, group };
+        if (npc == 251 && item.kriss()) {
+            catalog.offers[catalog.count++] = { item, (int)slot, 0 };
+        } else if (npc == 230 && item.mainWeapon() && item.tier == DkWeaponTier::SerpentSpear) {
+            catalog.offers[catalog.count++] = { item, (int)slot, 1 };
+        } else if (npc == 251 && item.mainWeapon()) {
+            catalog.offers[catalog.count++] = { item, (int)slot, 2 };
+            // Kiếm 1 tay có Skill (đặc biệt Blade 0:5) tại Hanzo -> đăng ký thêm cho tay phụ (group 0) để Lv 20+ mua được cả đôi 2 thanh Blade!
+            if (item.oneHandSword() && catalog.count < kDkMaxShopOffers) {
+                catalog.offers[catalog.count++] = { item, (int)slot, 0 };
+            }
+        } else if (item.scale()) {
+            int group = 3 + (item.category() - 7);
+            catalog.offers[catalog.count++] = { item, (int)slot, group };
+        }
     }
 
     DkOwnedGearSummary owned(inventory);
@@ -1714,9 +1793,16 @@ static bool hook_DkHelperDropFilter(void *self, void *arg, const void *method) {
                         DkGear drop = readDkGear(item);
                         if (inventory.canPlan(drop)) {
                             DkOwnedGearSummary owned(inventory);
-                            if (drop.kriss() && owned.wantsGroup(0)) return true;
-                            if (drop.mainWeapon() && isBetterDkWeapon(drop, owned.bestWeapon) &&
+                            owned.prefer2H = rolIsHeroTwoHandedPath(cfg);
+                            if (drop.kriss() && inventory.level < 20 && owned.wantsGroup(0)) return true;
+                            if (drop.mainWeapon() && isBetterDkWeapon(drop, owned.bestWeapon, owned.prefer2H) &&
                                 (drop.tier != DkWeaponTier::Starter || drop.excellent || inventory.canEquip(drop))) {
+                                return true;
+                            }
+                            // Nhánh 1H: nhặt mọi kiếm 1 tay mạnh hơn tay phụ hiện tại (Blade / Double Blade / Lightning / Exc 1H Sword...)!
+                            if (!owned.prefer2H && drop.oneHandSword() &&
+                                isBetterDkOffhandSword(drop, owned.bestOffhand1H, inventory.level) &&
+                                (drop.excellent || inventory.canEquip(drop))) {
                                 return true;
                             }
                             int part = drop.category() - 7;
@@ -1741,9 +1827,9 @@ static bool keepDkBuildGear(void *login, ROLSettings *cfg, void *packet, int sel
     DkGear main = readDkGearPacket(inventory.items[0]);
     DkGear offhand = readDkGearPacket(inventory.items[1]);
 
-    // Keep 1 Kriss in bag while still on Starter 1H and offhand doesn't already have Kriss.
+    // Keep 1 Kriss in bag ONLY while Lv < 20 and offhand doesn't already have Kriss or a 1H sword.
     if (item.kriss()) {
-        if (offhand.kriss() || (main.mainWeapon() && main.tier >= DkWeaponTier::SerpentSpear)) return false;
+        if (inventory.level >= 20 || offhand.kriss() || offhand.oneHandSword() || (main.mainWeapon() && main.tier >= DkWeaponTier::SerpentSpear)) return false;
         if (selfBagSlot >= 12) {
             for (uint32_t s = 12; s < (uint32_t)selfBagSlot && s < inventory.count; ++s) {
                 if (readDkGearPacket(inventory.items[s]).kriss()) return false;
@@ -1752,17 +1838,28 @@ static bool keepDkBuildGear(void *login, ROLSettings *cfg, void *packet, int sel
         return true;
     }
 
-    // Keep better main weapon (only the best candidate per tier / better than equipped so duplicates can be sold).
-    if (item.mainWeapon()) {
-        if (!isBetterDkWeapon(item, main)) return false;
+    // Keep better main weapon OR better offhand 1H sword (when on 1H path)!
+    bool prefer2HKeep = rolIsHeroTwoHandedPath(cfg);
+    if (item.mainWeapon() || (!prefer2HKeep && !main.twoHands && item.oneHandSword())) {
+        bool betterMain = item.mainWeapon() && isBetterDkWeapon(item, main, prefer2HKeep);
+        bool betterOff1H = (!prefer2HKeep && !main.twoHands && item.oneHandSword() && isBetterDkOffhandSword(item, offhand, inventory.level));
+        if (!betterMain && !betterOff1H) return false;
         if (selfBagSlot >= 12) {
+            int betterAheadCount = 0;
+            int maxKeepSlots = (!prefer2HKeep && !main.twoHands && item.oneHandSword() && betterMain && betterOff1H) ? 2 : 1;
             for (uint32_t s = 12; s < inventory.count; ++s) {
                 if ((int)s == selfBagSlot) continue;
                 DkGear other = readDkGearPacket(inventory.items[s]);
-                if (!inventory.canPlan(other) || !other.mainWeapon()) continue;
-                if (isBetterDkWeapon(other, item)) return false;
-                if ((int)s < selfBagSlot && other.type == item.type && other.quality == item.quality &&
-                    other.excellent == item.excellent && other.damage == item.damage) return false;
+                if (!inventory.canPlan(other)) continue;
+                if (betterMain && other.mainWeapon() && isBetterDkWeapon(other, item, prefer2HKeep)) {
+                    betterAheadCount++;
+                } else if (!betterMain && betterOff1H && other.oneHandSword() && isBetterDkOffhandSword(other, item, inventory.level)) {
+                    betterAheadCount++;
+                } else if ((int)s < selfBagSlot && other.type == item.type && other.quality == item.quality &&
+                           other.excellent == item.excellent && other.damage == item.damage) {
+                    betterAheadCount++;
+                }
+                if (betterAheadCount >= maxKeepSlots) return false;
             }
         }
         return true;

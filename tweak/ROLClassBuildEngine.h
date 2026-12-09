@@ -320,7 +320,7 @@ struct ROLGearItem {
         if (cls == ROLHeroClass::SUM) return cat == 5 && rolIsSumBookSub(sub);
         if (cls == ROLHeroClass::DW || cls == ROLHeroClass::DL) return cat == 6 && rolIsShieldForClass(cls, sub);
         if (cls == ROLHeroClass::MG) return (cat == 0 || cat == 1) && !twoHands;
-        if (cls == ROLHeroClass::DK) return (cat == 0 && sub == 0); // Kriss
+        if (cls == ROLHeroClass::DK) return (cat == 0 && !twoHands); // Kriss (Lv<20) or 1H Sword (Blade / Exc 1H Sword Lv20+)
         return false;
     }
     bool isArmor(ROLHeroClass cls) const {

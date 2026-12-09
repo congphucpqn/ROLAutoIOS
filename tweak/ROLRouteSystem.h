@@ -416,8 +416,11 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
                 bestHeroWp = wp;
             }
         }
-        // Nếu đang ở quá xa các điểm ghim (> khoảng cách từ cổng warp + 45 ô) -> nên warp thẳng đến cổng gần nhất (VD Devias 1 -> Devias 4)!
-        if (bestHeroDist > minGateDist + 45.0f) {
+        // Nếu đang ở quá xa các điểm ghim (> khoảng cách từ cổng warp + 55 ô) VÀ không đứng gần cổng warp đó (> 35 ô) -> mới warp tới cổng gần nhất!
+        float distToGateLanding = (bestGateLanding.x > 0 && bestGateLanding.y > 0)
+            ? hypotf((float)(cfg.currentCoord.x - bestGateLanding.x), (float)(cfg.currentCoord.y - bestGateLanding.y))
+            : 999.0f;
+        if (distToGateLanding > 35.0f && bestHeroDist > minGateDist + 55.0f) {
             needWarpSubzone = true;
         } else {
             startIdx = bestHeroIdx;
@@ -445,7 +448,8 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
 
     if (triggerNavAndWarp && cfg.isBotRunning) {
         g_botState = ROLBotStateNavigatingToSpot;
-        if (bestMoveIdx > 0 && (curMapIdx != mapId || needWarpSubzone)) {
+        NSTimeInterval nowApply = [NSDate timeIntervalSinceReferenceDate];
+        if (bestMoveIdx > 0 && (curMapIdx != mapId || needWarpSubzone) && (nowApply - s_lastWarpTime >= 6.0)) {
             g_remoteCmdWarpMapId = bestMoveIdx;
             g_remoteCmdWarp = YES;
         }

@@ -353,6 +353,7 @@ static inline void writeUltraSmoothDaemonFlag(BOOL enabled);
 static void ensureHelperRunning(void *self);
 static bool isHelperActive(void *self);
 static inline bool isHelperRunning(void *self);
+static inline void clearBootstrapTargetLock(void *bootstrap);
 static volatile int s_cachedMonstersNear = 0;
 static volatile int s_cachedAttackersNear = 0;
 static NSString * volatile s_cachedMonsterDesc = @"";
@@ -420,10 +421,18 @@ static size_t g_offset_login_pickupRefusedOwned = 0x7c8;
 static size_t g_offset_login_pickupRefusedPending = 0x7c9;
 static size_t g_offset_login_lootLockedTick = 0x7cc;
 
+static bool s_postWarpHelperRestartPending = false;
+
 static inline bool isHelperActive(void *self) {
     if (!self) return false;
-    if (GameBootstrap_get_HelperActive) {
-        @try { return GameBootstrap_get_HelperActive(self); } @catch (id ex) {}
+    bool hasActFn = (GameBootstrap_get_HelperActive != NULL);
+    bool hasRunFn = (GameBootstrap_get_HelperRunning != NULL);
+    if (hasActFn || hasRunFn) {
+        @try {
+            bool act = hasActFn ? GameBootstrap_get_HelperActive(self) : true;
+            bool run = hasRunFn ? GameBootstrap_get_HelperRunning(self) : true;
+            return (act && run);
+        } @catch (id ex) {}
     }
     if (g_offset_helperActive > 0) {
         return (*(uint8_t *)((uintptr_t)self + g_offset_helperActive) != 0);
@@ -6699,6 +6708,19 @@ static void executeWarp(void *bootstrap, int moveIndex) {
     if (s_warpBackoffUntil > nowWarp) {
         return;
     }
+    // CHỐNG WARP 2 LẦN LIÊN TIẾP TOÀN CỤC:
+    // - Cấm mọi lệnh warp lặp lại trong vòng 4.5s sau lệnh warp vừa phát
+    // - Cấm warp lại CÙNG 1 moveIndex trong vòng 12.0s (tránh vừa đáp xuống cổng lại bị warp đè lần 2!)
+    if (s_lastBotWarpIssuedAt > 0 && (nowWarp - s_lastBotWarpIssuedAt) < 4.5) {
+        g_remoteCmdWarp = NO;
+        ROL_Log(@"[ROLAuto Warp] 🛡️ Bỏ qua lệnh Warp trùng moveIndex=%d (mới warp %.1fs trước)!", moveIndex, nowWarp - s_lastBotWarpIssuedAt);
+        return;
+    }
+    if (s_lastBotWarpMoveIdx == moveIndex && s_lastBotWarpIssuedAt > 0 && (nowWarp - s_lastBotWarpIssuedAt) < 12.0) {
+        g_remoteCmdWarp = NO;
+        ROL_Log(@"[ROLAuto Warp] 🛡️ Bỏ qua lệnh Warp trùng cùng cổng moveIndex=%d (vừa warp %.1fs trước)!", moveIndex, nowWarp - s_lastBotWarpIssuedAt);
+        return;
+    }
     static int s_lastWarpAttemptIdx = -1;
     static int s_rapidSameWarpCount = 0;
     static NSTimeInterval s_lastWarpAttemptTime = 0;
@@ -6716,6 +6738,7 @@ static void executeWarp(void *bootstrap, int moveIndex) {
         s_rapidSameWarpCount = 1;
     }
     s_lastWarpAttemptTime = nowWarp;
+    g_remoteCmdWarp = NO;
     ROL_Log(@"[ROLAuto Warp] >>> Executing warp to moveIndex %d... <<<", moveIndex);
     
     void *login = getLoginClient(bootstrap);
@@ -6801,6 +6824,10 @@ static void executeWarp(void *bootstrap, int moveIndex) {
     s_isBotExecutingWarp = true;
     s_lastBotWarpIssuedAt = nowWarp;
     s_lastBotWarpMoveIdx = moveIndex;
+    s_lastWarpTime = nowWarp;
+    s_postWarpHelperRestartPending = true;
+    g_remoteCmdWarp = NO;
+    clearBootstrapTargetLock(bootstrap);
     @try {
         if (GameBootstrap_SendWarpRequest) {
             GameBootstrap_SendWarpRequest(bootstrap, moveIndex);
@@ -22533,6 +22560,7 @@ static bool s_routeSpotScoutResetNeeded = false;
 
 static void ensureHelperRunning(void *self) {
     if (!self || !s_inGameWorldActive) return;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     
     // Luôn bật MU Helper gốc của game ngay từ Level 1 trong suốt quá trình train (auto)
     ROLSettings *cfg = [ROLSettings shared];
@@ -22562,13 +22590,35 @@ static void ensureHelperRunning(void *self) {
             } @catch (id ex) {}
         } catch (...) {}
     }
+    if (now - s_lastWarpTime < 3.0) return; // Chờ game load xong bản đồ sau Warp mới kích hoạt MU Helper!
+
+    int curMapHlp = getCurrentMapIndex(self);
+    bool inTownHlp = (curMapHlp >= 0 && cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0)
+        ? isInsideTownSafezone(curMapHlp, cfg.currentCoord)
+        : false;
+    if (inTownHlp) {
+        // Không gọi StartHelper khi đang đứng trong SafeZone làng (game dễ từ chối hoặc khóa trạng thái Helper sau warp!)
+        return;
+    }
+
+    if (s_postWarpHelperRestartPending) {
+        s_postWarpHelperRestartPending = false;
+        clearBootstrapTargetLock(self);
+        // Khởi động lại sạch MU Helper ngay khi bước ra khỏi SafeZone sau Warp để đảm bảo đánh quái 100%!
+        if (isHelperActive(self)) {
+            @try {
+                if (GameBootstrap_StopHelper) GameBootstrap_StopHelper(self, 0);
+            } @catch (id ex) {}
+        }
+    }
+
     if (!isHelperActive(self)) {
         static NSTimeInterval s_lastHelperStartAttempt = 0;
-        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
         if (now - s_lastHelperStartAttempt < 1.0) return; // Debounce 1.0s tránh spam StartHelper liên tục
         s_lastHelperStartAttempt = now;
         
         ROL_Log(@"[ROL MU Helper] Starting native helper (Lv%ld).", (long)(cfg ? cfg.heroLevel : 0));
+        clearBootstrapTargetLock(self);
         try {
             @try {
                 if (GameBootstrap_StartHelper) {
@@ -28143,7 +28193,9 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         if (wf) { fprintf(wf, "1\n"); fclose(wf); chmod("/private/var/tmp/rol_watchdog_enabled", 0666); }
         
         // Khởi chạy lại từ đầu đúng lộ trình của nhân vật & reset cooldown tiếp tế!
+        g_remoteCmdWarp = NO;
         s_lastSupplyRestockTime = 0;
+        clearBootstrapTargetLock(g_bootstrapInstance);
         rolEnsureActiveRouteApplied(cfg, NO);
         resetStepSubTarget();
         s_finalTarget = { -1, -1 };
@@ -33209,6 +33261,7 @@ run_main_fsm:
             TileCoord effectiveSpot = cfg.targetSpot;
             int targetMoveIdx = getMoveIndexForWarp(cfg.targetMapName, targetMapIdx, effectiveSpot);
             float routeMinGateDist = 9999.0f;
+            TileCoord bestGateLandingNav = { 0, 0 };
             bool samePhysicalMap = (curMapIdx == targetMapIdx);
             inTownSafe = isInsideTownSafezone(curMapIdx, cfg.currentCoord);
             if (s_cachedMonstersNear > 0 || s_cachedAttackersNear > 0) {
@@ -33219,7 +33272,7 @@ run_main_fsm:
                 int bestRouteMoveIdx = targetMoveIdx;
                 int bestGateWpIdx = 0;
                 TileCoord bestGateWp = effectiveSpot;
-                rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &bestRouteMoveIdx, NULL, NULL, &bestGateWpIdx, &bestGateWp, &routeMinGateDist);
+                rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &bestRouteMoveIdx, NULL, &bestGateLandingNav, &bestGateWpIdx, &bestGateWp, &routeMinGateDist);
                 if (bestRouteMoveIdx > 0) targetMoveIdx = bestRouteMoveIdx;
                 effectiveSpot = bestGateWp;
                 s_patrolStationIdx = bestGateWpIdx;
@@ -33257,32 +33310,40 @@ run_main_fsm:
             }
             
             int distToSpot = abs(cfg.currentCoord.x - effectiveSpot.x) + abs(cfg.currentCoord.y - effectiveSpot.y);
+            float minEuclidDistWp = hypotf((float)(cfg.currentCoord.x - effectiveSpot.x), (float)(cfg.currentCoord.y - effectiveSpot.y));
             if (!s_manualGotoActive && cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
                 int minDistWp = 9999;
+                float bestEuclid = 9999.0f;
                 for (NSValue *val in cfg.customPatrolWaypoints) {
                     TileCoord wp;
                     [val getValue:&wp];
                     int d = abs(cfg.currentCoord.x - wp.x) + abs(cfg.currentCoord.y - wp.y);
                     if (d < minDistWp) minDistWp = d;
+                    float de = hypotf((float)(cfg.currentCoord.x - wp.x), (float)(cfg.currentCoord.y - wp.y));
+                    if (de < bestEuclid) bestEuclid = de;
                 }
                 distToSpot = minDistWp;
+                minEuclidDistWp = bestEuclid;
             }
             
             // 1. Chỉ warp sang map bãi train khi:
             // a) Đang ở physical map hoàn toàn khác (!samePhysicalMap), HOẶC
             // b) Đổi tầng khác nhau trong mê cung Lost Tower (diffLostTowerFloor), HOẶC
             // c) Đang ở ngoài đồng mà đích đến lại là trong làng (!inTownSafe && targetInTown)
-            // TUYỆT ĐỐI KHÔNG warp khi đã ở cùng map vật lý (vd Devias 1/2/3/4): luôn chạy bộ từ bãi này sang bãi kia và đánh quái trên đường!
+            // TUYỆT ĐỐI KHÔNG warp lặp khi vừa đáp xuống cổng warp (distToGateLanding <= 35 ô hoặc vừa warp < 10s)!
             static int s_warpToTargetTries = 0;
             bool targetInTown = isInsideTownSafezone(targetMapIdx, effectiveSpot);
             bool diffLostTowerFloor = (samePhysicalMap && curMapIdx == 4 && targetMoveIdx > 0 &&
                 ![getDetailedMapName(4, cfg.currentCoord.x, cfg.currentCoord.y) isEqualToString:getDetailedMapName(4, effectiveSpot.x, effectiveSpot.y)]);
-            // Trên map nhiều cổng warp (Devias 1-4, Atlans 1-3, Dungeon 1-3, Tarkan 1-2, Elbeland 1-3):
-            // nếu lộ trình ghim điểm gần cổng warp khác (VD đang ở Devias 1 nhưng điểm ghim ở Devias 4) -> warp thẳng tới cổng gần nhất!
+            float distToGateLandingNav = (bestGateLandingNav.x > 0 && bestGateLandingNav.y > 0)
+                ? hypotf((float)(cfg.currentCoord.x - bestGateLandingNav.x), (float)(cfg.currentCoord.y - bestGateLandingNav.y))
+                : 0.0f;
             bool farFromPinnedWarpGate = (samePhysicalMap && !s_manualGotoActive && cfg.combatMode == 2 &&
                                           cfg.customPatrolWaypoints.count > 0 && targetMoveIdx > 0 &&
                                           routeMinGateDist < 9000.0f &&
-                                          ((float)distToSpot > routeMinGateDist + 45.0f));
+                                          (now - s_lastWarpTime >= 10.0) &&
+                                          distToGateLandingNav > 35.0f &&
+                                          (minEuclidDistWp > routeMinGateDist + 55.0f));
             bool shouldWarpToSpot = (!samePhysicalMap) || diffLostTowerFloor || farFromPinnedWarpGate || (!inTownSafe && targetInTown);
             
             if (shouldWarpToSpot) {
