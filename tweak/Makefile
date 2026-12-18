@@ -1,42 +1,33 @@
-TARGET := iphone:clang:latest:15.0
-ARCHS := arm64
-THEOS_PACKAGE_SCHEME := rootless
+# Standalone ROL Proxy Rootless Package Builder (NO in-game tweak injection)
+PACKAGE_ID := com.blue.rolproxy
+VERSION := 1.0.0
+DEB_OUT := ../test-builds/$(PACKAGE_ID)_$(VERSION)_iphoneos-arm64.deb
 
-include $(THEOS)/makefiles/common.mk
+.PHONY: all package clean
 
-TWEAK_NAME := ROLAutoPlay
+all: package
 
-ROLAutoPlay_FILES := Tweak.xm
-ROLAutoPlay_CFLAGS := -fobjc-arc -Wno-error -I../include
-ROLAutoPlay_FRAMEWORKS := UIKit Foundation CoreGraphics QuartzCore Security AuthenticationServices SafariServices WebKit
-ROLAutoPlay_LIBRARIES := substrate
+package:
+	@echo "==> Biên dịch ROLProxy.app và rol_sysproxy (arm64 iOS 15+)..."
+	@cd ../rol_control && bash ./build.sh
+	@rm -rf /tmp/rolproxy_stage
+	@mkdir -p /tmp/rolproxy_stage/DEBIAN \
+	          /tmp/rolproxy_stage/var/jb/Applications/ROLProxy.app \
+	          /tmp/rolproxy_stage/var/jb/usr/bin \
+	          /tmp/rolproxy_stage/var/jb/Library/LaunchDaemons \
+	          ../test-builds
+	@cp -f control /tmp/rolproxy_stage/DEBIAN/control
+	@cp -f layout/DEBIAN/postinst layout/DEBIAN/prerm layout/DEBIAN/postrm /tmp/rolproxy_stage/DEBIAN/
+	@chmod 0755 /tmp/rolproxy_stage/DEBIAN/postinst /tmp/rolproxy_stage/DEBIAN/prerm /tmp/rolproxy_stage/DEBIAN/postrm
+	@cp -a ../rol_control/build/ROLProxy.app/. /tmp/rolproxy_stage/var/jb/Applications/ROLProxy.app/
+	@cp -f ../rol_control/build/rol_sysproxy /tmp/rolproxy_stage/var/jb/usr/bin/rol_sysproxy
+	@cp -f ../rol_control/com.blue.rolsysproxy.plist /tmp/rolproxy_stage/var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist
+	@find /tmp/rolproxy_stage -name '.DS_Store' -delete
+	@chmod 0755 /tmp/rolproxy_stage/var/jb/Applications/ROLProxy.app/ROLProxy /tmp/rolproxy_stage/var/jb/usr/bin/rol_sysproxy
+	@chmod 0644 /tmp/rolproxy_stage/var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist /tmp/rolproxy_stage/var/jb/Applications/ROLProxy.app/Info.plist
+	@/usr/local/bin/dpkg-deb -Zgzip --root-owner-group -b /tmp/rolproxy_stage "$(DEB_OUT)"
+	@rm -rf /tmp/rolproxy_stage
+	@echo "==> Đã đóng gói thành công: $(DEB_OUT)"
 
-include $(THEOS_MAKE_PATH)/tweak.mk
-
-# Tự động biên dịch & gộp App ngoài game (ROLControl.app), Daemon Proxy (rol_sysproxy) và Watchdog (rol_watchdog.sh)
-# thành 1 gói .deb All-in-One duy nhất mỗi khi chạy `make package`!
-before-stage::
-	@echo "==> Đồng bộ App ngoài game (ROLControl.app), rol_sysproxy và rol_watchdog.sh vào gói All-in-One..."
-	@if [ ! -x ../rol_control/build/ROLControl.app/ROLControl ] || [ ! -x ../rol_control/build/rol_sysproxy ] || \
-	    [ ../rol_control/ROLControlApp.mm -nt ../rol_control/build/ROLControl.app/ROLControl ] || \
-	    [ ../rol_control/rol_sysproxy.mm -nt ../rol_control/build/rol_sysproxy ] || \
-	    [ ../rol_control/Info.plist -nt ../rol_control/build/ROLControl.app/Info.plist ]; then \
-	    (cd ../rol_control && bash ./build.sh); \
-	fi
-	@mkdir -p layout/Applications/ROLControl.app layout/usr/bin layout/Library/LaunchDaemons layout/DEBIAN
-	@rm -rf layout/Applications/ROLControl.app/*
-	@cp -a ../rol_control/build/ROLControl.app/. layout/Applications/ROLControl.app/
-	@cp -f ../rol_control/build/rol_sysproxy layout/usr/bin/rol_sysproxy
-	@cp -f ../scripts/rol_watchdog.sh layout/usr/bin/rol_watchdog.sh
-	@cp -f ../rol_control/com.blue.rolsysproxy.plist layout/Library/LaunchDaemons/com.blue.rolsysproxy.plist
-	@cp -f ../scripts/com.blue.rolwatchdog.plist layout/Library/LaunchDaemons/com.blue.rolwatchdog.plist
-	@find layout -name '.DS_Store' -delete
-	@chmod 0755 layout/Applications/ROLControl.app/ROLControl layout/usr/bin/rol_sysproxy layout/usr/bin/rol_watchdog.sh layout/DEBIAN/postinst layout/DEBIAN/prerm layout/DEBIAN/postrm
-	@chmod 0644 layout/Library/LaunchDaemons/com.blue.rolsysproxy.plist layout/Library/LaunchDaemons/com.blue.rolwatchdog.plist layout/Applications/ROLControl.app/Info.plist
-
-after-package::
-	@ln -sf "tweak/packages/$(notdir $(_THEOS_DEB_PACKAGE_FILENAME))" ../rolauto.deb
-	@echo "==> Đã cập nhật symlink ../rolauto.deb -> tweak/packages/$(notdir $(_THEOS_DEB_PACKAGE_FILENAME))"
-
-after-install::
-	install.exec "killall -9 RealmofLegends 2>/dev/null || true"
+clean:
+	@rm -rf ../rol_control/build /tmp/rolproxy_stage

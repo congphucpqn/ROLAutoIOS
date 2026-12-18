@@ -985,49 +985,31 @@ static void syncProxyConfigToGameContainers(NSData *data, time_t srcMtime) {
 
 static bool loadConfig(UpstreamConfig *out, bool *outHasCustomConfig) {
     memset(out, 0, sizeof(*out));
-    strcpy(out->scope, "game");
+    strcpy(out->scope, "off");
     if (outHasCustomConfig) *outHasCustomConfig = false;
 
-    time_t cfgMtime = 0;
-    NSString *bestPath = findNewestFileMatching(
-        @[ [NSString stringWithUTF8String:kProxyConfigPath], [NSString stringWithUTF8String:kProxyPrefPath] ],
-        "rol_proxy_settings.json",
-        &cfgMtime
-    );
+    struct stat stTmp = {}, stPref = {};
+    bool hasTmp = (stat(kProxyConfigPath, &stTmp) == 0);
+    bool hasPref = (stat(kProxyPrefPath, &stPref) == 0);
+    NSString *bestPath = nil;
+    if (hasTmp && hasPref) {
+        bestPath = (stTmp.st_mtime >= stPref.st_mtime)
+            ? [NSString stringWithUTF8String:kProxyConfigPath]
+            : [NSString stringWithUTF8String:kProxyPrefPath];
+    } else if (hasTmp) {
+        bestPath = [NSString stringWithUTF8String:kProxyConfigPath];
+    } else if (hasPref) {
+        bestPath = [NSString stringWithUTF8String:kProxyPrefPath];
+    }
     NSData *data = bestPath ? [NSData dataWithContentsOfFile:bestPath] : nil;
     if (!data) return false;
 
     NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![dict isKindOfClass:[NSDictionary class]]) return false;
 
-    // Bảo vệ khi game mới mở lần đầu trong App Sandbox chưa đọc được /var/tmp nên tạo file rỗng (enabled=false, host="")
-    // KHÔNG áp dụng nếu config đã đánh dấu explicit=true hoặc scope="off" (tắt proxy chủ động từ Cluster/UI)!
-    if ([bestPath hasPrefix:@"/var/mobile/Containers/Data/Application/"]) {
-        NSString *candHost = [dict[@"host"] isKindOfClass:[NSString class]] ? dict[@"host"] : @"";
-        NSString *candScope = [dict[@"scope"] isKindOfClass:[NSString class]] ? dict[@"scope"] : @"";
-        bool isExplicitOff = [dict[@"explicit"] boolValue] || [candScope isEqualToString:@"off"];
-        if (![dict[@"enabled"] boolValue] && candHost.length == 0 && !isExplicitOff) {
-            time_t extMtime = 0;
-            NSString *extPath = findNewestFileMatching(
-                @[ [NSString stringWithUTF8String:kProxyConfigPath], [NSString stringWithUTF8String:kProxyPrefPath] ],
-                NULL,
-                &extMtime
-            );
-            NSData *extData = extPath ? [NSData dataWithContentsOfFile:extPath] : nil;
-            NSDictionary *extDict = extData ? [NSJSONSerialization JSONObjectWithData:extData options:0 error:nil] : nil;
-            NSString *extHost = ([extDict isKindOfClass:[NSDictionary class]] && [extDict[@"host"] isKindOfClass:[NSString class]]) ? extDict[@"host"] : @"";
-            if (extHost.length > 0) {
-                bestPath = extPath;
-                data = extData;
-                dict = extDict;
-                cfgMtime = time(NULL);
-            }
-        }
-    }
-
     if (outHasCustomConfig) *outHasCustomConfig = true;
 
-    // Đồng bộ hai chiều giữa /var/tmp, Preferences và Container Documents của game (vượt rào iOS App Sandbox)
+    // Đồng bộ hai chiều giữa /private/var/tmp và /var/mobile/Library/Preferences
     if (bestPath && ![bestPath isEqualToString:[NSString stringWithUTF8String:kProxyConfigPath]]) {
         NSData *oldTmp = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:kProxyConfigPath]];
         if (!oldTmp || ![oldTmp isEqualToData:data]) {
@@ -1043,11 +1025,16 @@ static bool loadConfig(UpstreamConfig *out, bool *outHasCustomConfig) {
             chmod(kProxyPrefPath, 0666);
         }
     }
-    syncProxyConfigToGameContainers(data, cfgMtime);
 
     out->enabled = [dict[@"enabled"] boolValue];
     NSString *scope = [dict[@"scope"] isKindOfClass:[NSString class]] ? dict[@"scope"] : (out->enabled ? @"system" : @"off");
-    snprintf(out->scope, sizeof(out->scope), "%s", scope.UTF8String ?: "system");
+    // Chế độ Proxy độc lập ngoài game: mọi cấu hình bật (kể cả scope cũ "game") đều chạy qua System Wi-Fi Relay!
+    if (out->enabled && ![scope isEqualToString:@"off"]) {
+        snprintf(out->scope, sizeof(out->scope), "%s", "system");
+    } else {
+        snprintf(out->scope, sizeof(out->scope), "%s", "off");
+        out->enabled = false;
+    }
     NSString *host = [dict[@"host"] isKindOfClass:[NSString class]] ? dict[@"host"] : @"";
     snprintf(out->host, sizeof(out->host), "%s", host.UTF8String ?: "");
     out->port = [dict[@"port"] intValue];
@@ -1062,16 +1049,6 @@ static bool loadConfig(UpstreamConfig *out, bool *outHasCustomConfig) {
     snprintf(out->backup_user, sizeof(out->backup_user), "%s", bUser.UTF8String ?: "");
     NSString *bPass = [dict[@"backup_pass"] isKindOfClass:[NSString class]] ? dict[@"backup_pass"] : @"";
     snprintf(out->backup_pass, sizeof(out->backup_pass), "%s", bPass.UTF8String ?: "");
-
-    // QUY TẮC ANTI-BAN & PHẠM VI TOÀN MÁY:
-    // - Nếu cấu hình là "system" (Phạm vi Toàn máy): LUÔN giữ nguyên "system" 100% thời gian (cả ngoài iOS, Safari, OAuth lẫn khi đang trong game)!
-    // - Nếu cấu hình là "game" (Chỉ cho Game): khi CHƯA vào thế giới game (inGame == false, đang ở màn hình login/OAuth),
-    //   tạm nâng lên "system" để trình duyệt đăng nhập đi qua SOCKS5; vào game xong mới trả về "game".
-    if (out->enabled && out->host[0] != '\0' && out->port > 0 && strcmp(out->scope, "game") == 0) {
-        if (!isGameLoggedInNow(NULL)) {
-            snprintf(out->scope, sizeof(out->scope), "%s", "system");
-        }
-    }
     return true;
 }
 
@@ -1364,67 +1341,27 @@ int main(int argc, char *argv[]) {
             applySystemWifiProxy(false);
             return 0;
         }
-        if (argc > 1 && strcmp(argv[1], "--optimize-device") == 0) {
-            optimizeDeviceForSmoothGaming(true);
-            return 0;
-        }
-        if (argc > 1 && strcmp(argv[1], "--clear-ram") == 0) {
-            optimizeDeviceForSmoothGaming(true);
-            return 0;
-        }
 
-        NSLog(@"[rol_sysproxy] Starting daemon...");
-        ensureSharedTmpFilesReady();
+        NSLog(@"[rol_sysproxy] Starting standalone ROL Proxy daemon...");
         reconcileNow(true);
 
-        time_t lastMtimeTmp = 0, lastMtimePref = 0, lastMtimeContainer = 0, lastMtimeSig = 0, lastMtimeDim = 0, lastMtimeDimPref = 0;
-        bool lastInGameState = isGameLoggedInNow(&lastMtimeSig);
+        time_t lastMtimeTmp = 0, lastMtimePref = 0;
         int tick = 0;
         while (true) {
             @autoreleasepool {
-                struct stat st1 = {}, st2 = {}, stRam = {}, stRamPref = {}, stDim = {}, stDimPref = {};
-                if (stat(kClearRamReqPath, &stRam) == 0 || stat(kClearRamPrefPath, &stRamPref) == 0) {
-                    unlink(kClearRamReqPath);
-                    unlink(kClearRamPrefPath);
-                    optimizeDeviceForSmoothGaming(true);
-                }
-                time_t curSigMtime = 0;
-                bool curInGame = isGameLoggedInNow(&curSigMtime);
-                bool dimChanged = false;
-                if (stat(kAutoDimFlagPath, &stDim) == 0 && stDim.st_mtime != lastMtimeDim) {
-                    lastMtimeDim = stDim.st_mtime;
-                    dimChanged = true;
-                }
-                if (stat(kAutoDimPrefPath, &stDimPref) == 0 && stDimPref.st_mtime != lastMtimeDimPref) {
-                    lastMtimeDimPref = stDimPref.st_mtime;
-                    dimChanged = true;
-                }
-                if (dimChanged || (curInGame != lastInGameState)) {
-                    syncHardwareBrightnessState(curInGame);
-                }
-                time_t curContainerMtime = 0;
-                findNewestFileMatching(@[], "rol_proxy_settings.json", &curContainerMtime);
+                struct stat st1 = {}, st2 = {};
                 bool c1 = (stat(kProxyConfigPath, &st1) == 0 && st1.st_mtime != lastMtimeTmp);
                 bool c2 = (stat(kProxyPrefPath, &st2) == 0 && st2.st_mtime != lastMtimePref);
-                bool c3 = (curContainerMtime > 0 && curContainerMtime != lastMtimeContainer);
-                bool c4 = (curInGame != lastInGameState);
-                if (c1 || c2 || c3 || c4) {
+                if (c1 || c2) {
                     if (st1.st_mtime) lastMtimeTmp = st1.st_mtime;
                     if (st2.st_mtime) lastMtimePref = st2.st_mtime;
-                    if (curContainerMtime) lastMtimeContainer = curContainerMtime;
-                    if (curSigMtime) lastMtimeSig = curSigMtime;
-                    lastInGameState = curInGame;
                     reconcileNow(false);
                 } else if (++tick % 10 == 0) {
-                    // Refresh LAN IP & status periodically, and re-verify Wi-Fi proxy (idempotent: zero configd write if unchanged!)
                     UpstreamConfig cur;
                     loadConfig(&cur);
                     bool wantSystem = (cur.enabled && strcmp(cur.scope, "system") == 0 && cur.host[0] != '\0' && cur.port > 0);
                     if (wantSystem && (tick % 30 == 0)) {
                         applySystemWifiProxy(true);
-                    }
-                    if (tick % 600 == 0) {
-                        optimizeDeviceForSmoothGaming(false);
                     }
                     writeStatus(cur, wantSystem && g_relayRunning);
                 }

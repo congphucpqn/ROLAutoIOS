@@ -1,11 +1,11 @@
-Package: com.blue.rolautoplay
-Name: ROLAutoIOS Test
-Depends: mobilesubstrate (>= 0.9.5000) | ellekit
-Version: 1.2.9~muhelper24
+Package: com.blue.rolproxy
+Name: ROL Proxy
+Version: 1.0.0
 Architecture: iphoneos-arm64
-Description: All-in-One Realm of Legends AutoPlay Tweak, Companion Proxy App & Watchdog Daemons (Rootless iOS 15+)
+Conflicts: com.blue.rolautoplay
+Replaces: com.blue.rolautoplay
+Description: Standalone External SOCKS5 Proxy App & System Wi-Fi Relay Daemon (Rootless iOS 15+, No In-Game Tweak)
 Maintainer: congphucpqn
-Author: chungtvvn
-Section: Tweaks
+Author: congphucpqn
+Section: Networking
 Icon: https://congphucpqn.github.io/ROLAutoIOS/CydiaIcon.png
-SileoDepiction: https://congphucpqn.github.io/ROLAutoIOS/depictions/com.blue.rolautoplay.json

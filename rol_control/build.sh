@@ -1,13 +1,14 @@
 #!/bin/bash
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
-SDK="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || ls -d /Users/chungtv/theos/sdks/iPhoneOS*.sdk | sort -V | tail -n 1)"
+SDK="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || ls -d /opt/theos/sdks/iPhoneOS*.sdk | sort -V | tail -n 1)"
 echo "Using SDK: $SDK"
 
-mkdir -p "$DIR/build/ROLControl.app"
+rm -rf "$DIR/build/ROLProxy.app" "$DIR/build/ROLControl.app"
+mkdir -p "$DIR/build/ROLProxy.app"
 
 # 1. Generate clean shield/proxy App Icons (120x120 & 180x180)
-python3 - <<'PY'
+python3 - <<PY
 import zlib, struct, math, os
 
 def make_png(path, size):
@@ -16,29 +17,26 @@ def make_png(path, size):
     for y in range(size):
         row = bytearray([0])
         for x in range(size):
-            # Gradient dark navy background
             t = (x + y) / (2.0 * size)
             r = int(15 + 15 * t)
             g = int(23 + 35 * t)
             b = int(42 + 60 * t)
-            # Shield / circle ring in cyan + emerald
             dx = (x - cx) / (size * 0.40)
             dy = (y - cy) / (size * 0.40)
             d = math.hypot(dx, dy)
             if 0.72 <= d <= 0.92:
-                r, g, b = 56, 189, 248  # cyan ring
+                r, g, b = 56, 189, 248
             elif d < 0.72:
-                # Inner emerald glow / letter R shape
                 nx, ny = (x - cx) / (size * 0.28), (y - cy) / (size * 0.28)
-                in_r = (
-                    (-0.55 <= nx <= -0.25 and -0.65 <= ny <= 0.65) or
-                    (-0.55 <= nx <= 0.35 and -0.65 <= ny <= -0.35) or
-                    (-0.55 <= nx <= 0.35 and -0.10 <= ny <= 0.15) or
-                    (0.10 <= nx <= 0.45 and -0.65 <= ny <= 0.15 and math.hypot(nx-0.10, (ny+0.25)*1.1) <= 0.42) or
-                    (ny >= 0.05 and ny <= 0.65 and abs((nx - 0.0) - (ny - 0.05) * 0.85) <= 0.18)
+                # Letter P for Proxy
+                in_p = (
+                    (-0.48 <= nx <= -0.18 and -0.65 <= ny <= 0.65) or
+                    (-0.48 <= nx <= 0.30 and -0.65 <= ny <= -0.35) or
+                    (-0.48 <= nx <= 0.30 and -0.05 <= ny <= 0.20) or
+                    (0.10 <= nx <= 0.48 and -0.65 <= ny <= 0.20 and math.hypot(nx - 0.10, (ny + 0.22) * 1.05) <= 0.43)
                 )
-                if in_r:
-                    r, g, b = 34, 197, 94  # emerald R
+                if in_p:
+                    r, g, b = 34, 197, 94
                 else:
                     r, g, b = 18, 28, 52
             row.extend([r, g, b, 255])
@@ -51,30 +49,29 @@ def make_png(path, size):
     with open(path, "wb") as f:
         f.write(png)
 
-base = os.path.abspath("build/ROLControl.app")
+base = os.path.abspath("$DIR/build/ROLProxy.app")
 make_png(os.path.join(base, "AppIcon60x60@2x.png"), 120)
 make_png(os.path.join(base, "AppIcon60x60@3x.png"), 180)
 PY
 
 # 2. Build rol_sysproxy (root daemon)
 clang++ -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 \
-  -fobjc-arc -O2 -Wall -Wno-deprecated-declarations \
+  -fobjc-arc -O2 -Wall -Wno-deprecated-declarations -Wno-unused-function -Wno-unused-variable -Wno-unused-const-variable \
   -framework Foundation -framework SystemConfiguration \
   "$DIR/rol_sysproxy.mm" -o "$DIR/build/rol_sysproxy"
 
-# iOS 15 requires DER entitlements for the privileged app and daemon.
 /usr/bin/codesign --force --sign - --entitlements "$DIR/entitlements_daemon.plist" \
   --generate-entitlement-der "$DIR/build/rol_sysproxy"
 
-# 3. Build ROLControl.app (external GUI app)
+# 3. Build ROLProxy.app (standalone external GUI app)
 clang++ -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 \
   -fobjc-arc -O2 -Wall -Wno-deprecated-declarations \
   -framework UIKit -framework Foundation -framework QuartzCore \
-  "$DIR/ROLControlApp.mm" -o "$DIR/build/ROLControl.app/ROLControl"
+  "$DIR/ROLControlApp.mm" -o "$DIR/build/ROLProxy.app/ROLProxy"
 
-cp "$DIR/Info.plist" "$DIR/build/ROLControl.app/Info.plist"
+cp "$DIR/Info.plist" "$DIR/build/ROLProxy.app/Info.plist"
 /usr/bin/codesign --force --sign - --entitlements "$DIR/entitlements_app.plist" \
-  --generate-entitlement-der "$DIR/build/ROLControl.app/ROLControl"
+  --generate-entitlement-der "$DIR/build/ROLProxy.app/ROLProxy"
 
-echo "✅ Built rol_sysproxy and ROLControl.app successfully!"
-ls -lh "$DIR/build/rol_sysproxy" "$DIR/build/ROLControl.app/ROLControl"
+echo "✅ Built rol_sysproxy and ROLProxy.app successfully!"
+ls -lh "$DIR/build/rol_sysproxy" "$DIR/build/ROLProxy.app/ROLProxy"
