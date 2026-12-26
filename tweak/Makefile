@@ -11,6 +11,13 @@ ROLAutoPlay_CFLAGS := -fobjc-arc -Wno-error -I../include
 ROLAutoPlay_FRAMEWORKS := UIKit Foundation CoreGraphics QuartzCore Security AuthenticationServices SafariServices WebKit
 ROLAutoPlay_LIBRARIES := substrate
 
+# Add the jailbreak framework paths when Theos does not support the rootless scheme.
+ifeq ($(THEOS_PACKAGE_INSTALL_PREFIX),)
+ROLAutoPlay_LDFLAGS += -Wl,-install_name,@rpath/ROLAutoPlay.dylib
+ROLAutoPlay_LDFLAGS += -Wl,-rpath,/var/jb/Library/Frameworks -Wl,-rpath,/var/jb/usr/lib
+ROLAutoPlay_LDFLAGS += -Wl,-rpath,/Library/Frameworks -Wl,-rpath,/usr/lib
+endif
+
 include $(THEOS_MAKE_PATH)/tweak.mk
 
 # Tự động biên dịch & gộp App ngoài game (ROLControl.app), Daemon Proxy (rol_sysproxy) và Watchdog (rol_watchdog.sh)
