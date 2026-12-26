@@ -16,7 +16,6 @@ static Il2CppClass *(*s_dkObjGetClass)(void *) = nullptr;
 
 static bool rolIsHeroTwoHandedPath(ROLSettings *cfg);
 static bool rolEvaluateDkImpalePreferred(void *self, void *login, ROLSettings *cfg);
-static bool rolWantsGroundDropForAllClasses(void *self, void *login, ROLSettings *cfg, void *muItem, int type);
 
 static inline bool isValidMuItemObject(void *ptr) {
     if ((uintptr_t)ptr < 0x100000000 || s_muItemIsValueType || !s_itemClass) return false;
@@ -594,7 +593,7 @@ static void manageDkBuildPetsAndPShop(void *self, void *login, ROLSettings *cfg,
         }
         emitCorrelatedHumanInput(2, 0.0f, 0.0f);
         MuLoginClient_SendItemMove(login, src, dst);
-        if (toSlot8 || src == 8) invalidateOwnedSkillScan();
+
     };
 
     // Inspect Slot 8 and equipped main weapon.
@@ -762,47 +761,6 @@ static void manageDkBuildPetsAndPShop(void *self, void *login, ROLSettings *cfg,
     }
 }
 
-static bool isDkImpaleReady(void *self, const DkInventory &inventory, const DkGear &main) {
-    if (!self || !GameBootstrap_SkillIndexOf) return false;
-    if (GameBootstrap_SkillIndexOf(self, 47) < 0) return false; // Must have learned Impale
-    if (!main.mainWeapon() || !main.spear()) return false;      // Impale requires a Spear (Serpent Spear / Great Scythe / Bill of Balrog)
-    if (!isDkUniriaAllowed(self)) return false;
-    void *pet = inventory.items ? inventory.items[8] : nullptr;
-    bool mountedUniria = (uintptr_t)pet >= 0x100000000 &&
-                         getItemTypeFromByteObj(pet) == 13 * 512 + 2 &&
-                         ((const uint8_t *)pet)[0x22] > 0;
-    if (!mountedUniria) return false;
-    void *login = getLoginClient(self);
-    if ((uintptr_t)login >= 0x100000000 && g_offset_login_curMp > 0 && g_offset_login_maxMp > 0) {
-        int curMp = *(int32_t *)((uintptr_t)login + g_offset_login_curMp);
-        int maxMp = *(int32_t *)((uintptr_t)login + g_offset_login_maxMp);
-        if (maxMp >= 8 && curMp < 8) return false;
-    }
-    return getHeroMpPercent() > 0.0f;
-}
-
-static int dkHelperBuildSkill(void *self, ROLSettings *cfg) {
-    auto knows = [self](int skill) { return skill > 0 && GameBootstrap_SkillIndexOf(self, skill) >= 0; };
-    // Goal: once Death Stab (43) is learned, switch to Death Stab immediately.
-    if (knows(43)) return 43;
-    DkInventory inventory(getLoginClient(self), cfg);
-    if (!inventory.items) return 0;
-    DkGear main = readDkGearPacket(inventory.items[0]);
-    // First priority combo: Uniria + Impale + Spear when smart combat evaluator prefers Uniria+Impale over walking Weapon+Satan.
-    if (isDkImpaleReady(self, inventory, main) && rolEvaluateDkImpalePreferred(self, getLoginClient(self), cfg)) return 47;
-    // Fallback when Impale cannot be used (early stage, no Uniria, no-Uniria map, or non-spear like Crystal Morning Star / Crystal Sword before Death Stab): use equipped weapon Skill.
-    if (!main.mainWeapon()) {
-        DkGear offhand = readDkGearPacket(inventory.items[1]);
-        if (offhand.mainWeapon() || (offhand.kriss() && offhand.skill)) main = offhand;
-    }
-    if (!main.mainWeapon() && !(main.kriss() && main.skill)) return 0;
-    if (knows(main.skillId)) return main.skillId;
-    for (int skill : {22, 23, 21, 20, 19, 56}) {
-        if (knows(skill)) return skill;
-    }
-    return 0;
-}
-
 static int findDkEmptyBagSlotForItem(void *login, const DkGear &item) {
     bool needs2x4 = item.twoHands || item.height >= 4 || item.width >= 2;
     if (item.kriss()) {
@@ -847,7 +805,7 @@ static bool equipDkBuildGear(void *login, ROLSettings *cfg, NSTimeInterval now, 
         nextMove = now + 1.4;
         emitCorrelatedHumanInput(2, 0.0f, 0.0f);
         MuLoginClient_SendItemMove(login, source, destination);
-        invalidateOwnedSkillScan();
+
         return true;
     };
 
@@ -1636,186 +1594,6 @@ static int countDkBuildBagItem(const DkInventory &inventory, int type) {
         if ((uintptr_t)item >= 0x100000000 && getItemTypeFromByteObj(item) == type) ++total;
     }
     return total;
-}
-
-static bool dkBuildNeedsShopOrQuestZen(void *login, ROLSettings *cfg) {
-    if ((uintptr_t)login < 0x100000000 || !cfg) return false;
-    int gold = MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
-    if (cfg.heroLevel >= 140 && !isHeroClassEvolved(s_lastKnownHeroClass) && gold < 2200000) return true;
-    DkInventory inventory(login, cfg);
-    if (!inventory.items) return false;
-    DkOwnedGearSummary owned(inventory);
-    bool needsShopItem = owned.wantsGroup(0) || owned.wantsGroup(1) || owned.wantsGroup(2) ||
-                         owned.wantsGroup(3) || owned.wantsGroup(4) || owned.wantsGroup(5) ||
-                         owned.wantsGroup(6) || owned.wantsGroup(7);
-    return needsShopItem && gold < 180000;
-}
-
-static int s_dropFilterMuItemOffset = -1; // 0 = arg chính là MuItem, >0 = offset trường MuItem trong GroundDrop/DropEntry
-
-static inline void *extractMuItemFromDropFilterArg(void *arg) {
-    if ((uintptr_t)arg < 0x100000000) return nullptr;
-    if (isValidMuItemObject(arg)) return arg;
-    if (s_dropFilterMuItemOffset > 0) {
-        try {
-            void *inner = *(void **)((uintptr_t)arg + (size_t)s_dropFilterMuItemOffset);
-            if (isValidMuItemObject(inner)) return inner;
-        } catch (...) {}
-    }
-    return nullptr;
-}
-
-static bool (*orig_DkHelperDropFilter)(void *, void *, const void *) = nullptr;
-static void (*orig_DkHelperTryLoot)(void *, const void *) = nullptr;
-
-static void hook_DkHelperTryLoot(void *self, const void *method) {
-    ROLSettings *cfg = [ROLSettings shared];
-    uintptr_t helper = (self && g_offset_helperConfig) ? *(uintptr_t *)((uintptr_t)self + g_offset_helperConfig) : 0;
-    if (!cfg.isBotRunning || helper < 0x100000000 ||
-        !g_off_hlp_pickSelected || !g_off_hlp_pickNear) {
-        if (orig_DkHelperTryLoot) orig_DkHelperTryLoot(self, method);
-        return;
-    }
-
-    auto *nearby = (uint8_t *)(helper + g_off_hlp_pickNear);
-    auto *selected = (uint8_t *)(helper + g_off_hlp_pickSelected);
-    auto *jewels = g_off_hlp_pickJewels ? (uint8_t *)(helper + g_off_hlp_pickJewels) : nullptr;
-    auto *exc = g_off_hlp_pickExcellent ? (uint8_t *)(helper + g_off_hlp_pickExcellent) : nullptr;
-    auto *anc = g_off_hlp_pickAncient ? (uint8_t *)(helper + g_off_hlp_pickAncient) : nullptr;
-    auto *money = g_off_hlp_pickMoney ? (uint8_t *)(helper + g_off_hlp_pickMoney) : nullptr;
-    uint8_t savedNearby = *nearby, savedSelected = *selected;
-    uint8_t savedJewels = jewels ? *jewels : 0;
-    uint8_t savedExc = exc ? *exc : 0;
-    uint8_t savedAnc = anc ? *anc : 0;
-    uint8_t savedMoney = money ? *money : 0;
-    *nearby = 0;
-    *selected = 1;
-    if (jewels) *jewels = cfg.lootJewels ? 1 : 0;
-    if (exc) *exc = cfg.lootExcellent ? 1 : 0;
-    if (anc) *anc = cfg.lootAncient ? 1 : 0;
-    try {
-        @try {
-            void *lLoot = getLoginClient(self);
-            int curGoldLoot = (lLoot && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(lLoot) : 0;
-            bool needZenEarlyAllCls = (cfg.heroLevel > 0 && cfg.heroLevel < 150 && curGoldLoot < 250000);
-            bool dkNeedZen = isDkAutoBuild(cfg) && dkBuildNeedsShopOrQuestZen(lLoot, cfg);
-            if (money && (cfg.lootZen || savedNearby || needZenEarlyAllCls || dkNeedZen)) {
-                *money = 1;
-            }
-            if (orig_DkHelperTryLoot) orig_DkHelperTryLoot(self, method);
-        } @catch (id ex) {}
-    } catch (...) {}
-    *nearby = savedNearby;
-    *selected = savedSelected;
-    if (jewels) *jewels = savedJewels;
-    if (exc) *exc = savedExc;
-    if (anc) *anc = savedAnc;
-    if (money) *money = savedMoney;
-}
-
-static bool hook_DkHelperDropFilter(void *self, void *arg, const void *method) {
-    try {
-        @try {
-            ROLSettings *cfg = [ROLSettings shared];
-            void *item = extractMuItemFromDropFilterArg(arg);
-            if (cfg.isBotRunning && item) {
-                int type = *(int16_t *)((uintptr_t)item + 0x10);
-                int cat = (type >= 0) ? (type / 512) : -1;
-                int sub = (type >= 0) ? (type % 512) : -1;
-                void *login = getLoginClient(self);
-
-                // 1. ĐỒ XỊN TOÀN CỤC (ÁP DỤNG MỌI CLASS: JEWELS, EXC, ANCIENT, RING +OPT, PENDANT +OPT, QUEST, ĐỒ QUÝ):
-                // - Jewels (Bless, Soul, Life, Creation, Chaos, Harmony, Gemstone, Guardian, Refining, Box of Kundun, Lông vũ, Cụm ngọc)
-                if (cfg.lootJewels) {
-                    if ((cat == 14 && (sub == 11 || sub == 12 || sub == 13 || sub == 14 || sub == 16 || sub == 22 ||
-                                       sub == 31 || (sub >= 41 && sub <= 44))) ||
-                        (cat == 12 && (sub == 14 || sub == 15 || sub == 30 || sub == 31))) {
-                        return true;
-                    }
-                }
-                // - Excellent & Ancient
-                uint8_t excFlags = MuItem_GetExcellentFlags ? MuItem_GetExcellentFlags(item) : 0;
-                bool isAncient = (MuItem_GetIsAncient && MuItem_GetIsAncient(item)) ||
-                                 (MuItem_GetSetOption && MuItem_GetSetOption(item) != 0);
-                if (cfg.lootExcellent && excFlags != 0) return true;
-                if (cfg.lootAncient && isAncient) return true;
-
-                // - Ring +Option & Pendant +Option (bỏ qua Wizard's Ring 13:20 & Ring NV 13:10)
-                if (cat == 13 && (sub == 8 || sub == 9 || sub == 12 || sub == 13 ||
-                                  (sub >= 21 && sub <= 28) || sub == 38 || sub == 39)) {
-                    int opt3 = MuItem_GetOption3 ? MuItem_GetOption3(item) : (*(uint8_t *)((uintptr_t)item + 0x12) & 0x03);
-                    if (opt3 > 0 || excFlags != 0 || isAncient) {
-                        return true;
-                    }
-                }
-
-                // - Cánh / Áo choàng / Sói tinh / Chiến mã / Linh hồn / Vật phẩm Realm/Star
-                if ((cat == 12 && ((sub >= 0 && sub <= 6) || (sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53))) ||
-                    (cat == 13 && (sub == 14 || sub == 15 || sub == 30 || sub == 31 || sub == 37 || (sub >= 64 && sub <= 70)))) {
-                    return true;
-                }
-                NSString *dropDispName = getItemDisplayName(item);
-                if (dropDispName.length > 0 && isRealmOrStarItemName(dropDispName, (int16_t)type)) {
-                    return true;
-                }
-
-                // - Vật phẩm nhiệm vụ chuyển chức Q150 (mọi class: Scroll of Emperor 14:23, Broken Sword 14:24, Tear of Elf 14:25, Soul of Wizard 14:26)
-                if (cat == 14 && (sub == 23 || sub == 24 || sub == 25 || sub == 26)) {
-                    if (!isHeroClassEvolved(s_lastKnownHeroClass)) {
-                        DkInventory qInv(login, cfg);
-                        if (qInv.items && countDkBuildBagItem(qInv, type) == 0) {
-                            if (sub == 23 && s_q150Phase < 2) return true;
-                            int myQSub = isHeroDarkKnightClass(cfg) ? 24 : (isHeroElfClass(cfg) ? 25 : 26);
-                            if (sub == myQSub) return true;
-                        }
-                    }
-                }
-
-                // 2. ĐỒ BUILD ĐA CLASS (ELF / DW / MG / DL / SUM: Skill Scrolls/Orbs + Vũ khí/Giáp/Khiên/Sách mạnh hơn)
-                if (!isDkAutoBuild(cfg) && rolWantsGroundDropForAllClasses(self, login, cfg, item, type)) {
-                    return true;
-                }
-
-                // 3. ĐỒ BUILD DK (Lv 1–160): Satan không giới hạn, Uniria tối đa 5, Orb Impale/Death Stab, Vũ khí & Giáp nâng cấp DK
-                if (isDkAutoBuild(cfg)) {
-                    if (type == 13 * 512 + 1) return true; // Satan: nhặt không giới hạn
-                    DkInventory inventory(login, cfg);
-                    if (type == 13 * 512 + 2) {
-                        // Horn of Uniria: nhặt tối đa 5 con (tính cả túi + Shop cá nhân)
-                        return inventory.items && (countDkBuildBagItem(inventory, type) + countDkPShopItem(login, type, false)) < 5;
-                    }
-                    if (type == 12 * 512 + 13 || type == 12 * 512 + 19) {
-                        // Orb of Impale (12:13) & Orb of Death Stab (12:19): nhặt nếu chưa học & chưa có trong túi
-                        return isUnlearnedOrbWantedByHero(self, login, 12, sub, nil, cfg, -1, nullptr);
-                    }
-                    // Vũ khí & Giáp phù hợp class DK (mạnh hơn đồ đang mặc & đang có trong túi)
-                    if (inventory.items && type >= 0 && (type < 4 * 512 || (type >= 7 * 512 && type < 12 * 512))) {
-                        DkGear drop = readDkGear(item);
-                        if (inventory.canPlan(drop)) {
-                            DkOwnedGearSummary owned(inventory);
-                            owned.prefer2H = rolIsHeroTwoHandedPath(cfg);
-                            if (drop.kriss() && inventory.level < 20 && owned.wantsGroup(0)) return true;
-                            if (drop.mainWeapon() && isBetterDkWeapon(drop, owned.bestWeapon, owned.prefer2H) &&
-                                (drop.tier != DkWeaponTier::Starter || drop.excellent || inventory.canEquip(drop))) {
-                                return true;
-                            }
-                            // Nhánh 1H: nhặt mọi kiếm 1 tay mạnh hơn tay phụ hiện tại (Blade / Double Blade / Lightning / Exc 1H Sword...)!
-                            if (!owned.prefer2H && drop.oneHandSword() &&
-                                isBetterDkOffhandSword(drop, owned.bestOffhand1H, inventory.level) &&
-                                (drop.excellent || inventory.canEquip(drop))) {
-                                return true;
-                            }
-                            int part = drop.category() - 7;
-                            if (part >= 0 && part < 5 && isBetterDkArmor(drop, owned.bestArmor[part])) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-        } @catch (id ex) {}
-    } catch (...) {}
-    return orig_DkHelperDropFilter ? orig_DkHelperDropFilter(self, arg, method) : false;
 }
 
 static bool keepDkBuildGear(void *login, ROLSettings *cfg, void *packet, int selfBagSlot = -1) {

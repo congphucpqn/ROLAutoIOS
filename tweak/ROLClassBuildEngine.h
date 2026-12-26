@@ -4,9 +4,9 @@
 // ROLClassBuildEngine.h
 // Unified Zero-Touch Auto Build Engine (Level 1 -> 150+) for ALL 6 MU Classes:
 //   - DK  (Dark Knight / Blade Knight): 1H+Kriss or 2H random path, smart Uniria+Impale vs WeaponSkill+Satan DPS decision, Death Stab Lv160
-//   - ELF (Fairy Elf / Muse Elf): Bow or Crossbow random path, Arrow/Bolt +3 sync, Triple Shot -> Penetration -> Multi-Shot
-//   - DW  (Dark Wizard / Soul Master): 1H Staff+Shield or 2H Staff random path, Pasi shop, Meteorite vs Flame higher-DMG auto-switch
-//   - MG  (Magic Gladiator): Combat STR build targeting Fire Slash (55) with live AG (CurBP) fallback to Weapon Skill, 1H dual or 2H random path
+//   - ELF (Fairy Elf / Muse Elf): Bow or Crossbow random path, Arrow/Bolt +3 sync
+//   - DW  (Dark Wizard / Soul Master): 1H Staff+Shield or 2H Staff random path, Pasi shop
+//   - MG  (Magic Gladiator): STR build, 1H dual or 2H random path
 //   - DL  (Dark Lord): Scepter + Shield, Fire Burst (61) / Fire Scream (78) / Force Wave (66)
 //   - SUM (Summoner): Stick + Book offhand, Drain Life (214) -> Chain Lightning (215) -> Lightning Shock (230)
 //
@@ -836,116 +836,6 @@ static bool rolIsUnlearnedSkillItemWanted(void *bootstrap, void *login, int cat,
 }
 
 // ==============================================================================
-// MULTI-CLASS MU HELPER MAIN SKILL SELECTOR
-// ==============================================================================
-static int rolSelectHelperMainSkillForClass(void *bootstrap, ROLSettings *cfg) {
-    if (!bootstrap || !cfg || !GameBootstrap_SkillIndexOf) return -1;
-    void *login = getLoginClient(bootstrap);
-    ROLHeroClass cls = rolGetHeroClass(cfg);
-    auto knows = [bootstrap](int sk) -> bool {
-        if (sk <= 0) return false;
-        try { @try { return GameBootstrap_SkillIndexOf(bootstrap, sk) >= 0; } @catch (id ex) {} } catch (...) {}
-        return false;
-    };
-
-    if (cls == ROLHeroClass::DK) {
-        return dkHelperBuildSkill(bootstrap, cfg);
-    }
-
-    if (cls == ROLHeroClass::MG) {
-        // Combat STR-MG: primary skill = Fire Slash (55). When AG (CurBP) is depleted -> switch to Weapon Skill until AG recovers!
-        static bool s_mgAgLow = false;
-        int curBp = (login && (uintptr_t)login > 0x100000000 && g_offset_login_curBp > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_curBp) : 100;
-        int maxBp = (login && (uintptr_t)login > 0x100000000 && g_offset_login_maxBp > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_maxBp) : 0;
-
-        int weaponSk = 0;
-        if (login && (uintptr_t)login > 0x100000000 && g_offset_invSlots > 0) {
-            ROLHeroState st(login, cfg);
-            if (st.items) {
-                for (int hand = 0; hand < 2; ++hand) {
-                    ROLGearItem w = rolReadPacket(st.items[hand], cls);
-                    if (w.skill && knows(w.skillId)) { weaponSk = w.skillId; break; }
-                }
-            }
-        }
-        if (!weaponSk) {
-            for (int sk : {56, 22, 23, 21, 20, 19}) {
-                if (knows(sk)) { weaponSk = sk; break; }
-            }
-        }
-
-        if (knows(55)) { // Fire Slash learned!
-            if (maxBp > 0) {
-                int lowThresh = 12;
-                int recoverThresh = MAX(28, MIN(50, (maxBp * 45) / 100));
-                if (!s_mgAgLow && curBp < lowThresh) {
-                    s_mgAgLow = true;
-                    ROL_Log(@"[ROL MG Build] ⚡ AG cạn (%d/%d) -> Tạm chuyển sang Skill Vũ Khí (%d) chờ hồi AG!", curBp, maxBp, weaponSk);
-                } else if (s_mgAgLow && curBp >= recoverThresh) {
-                    s_mgAgLow = false;
-                    ROL_Log(@"[ROL MG Build] 🔥 AG đã hồi (%d/%d) -> Quay lại dùng Fire Slash (55)!", curBp, maxBp);
-                }
-            } else {
-                s_mgAgLow = false;
-            }
-            if (!s_mgAgLow) return 55;
-            if (weaponSk > 0) return weaponSk;
-            if (knows(41)) return 41;
-            return 55;
-        }
-        if (weaponSk > 0) return weaponSk;
-        if (knows(41)) return 41; // Twisting Slash fallback
-        if (knows(47)) return 47; // Impale fallback
-        return 0;
-    }
-
-    if (cls == ROLHeroClass::DW) {
-        // DW Build: Meteorite (2) vs Flame (5) — whichever deals higher effective damage!
-        // MU Online base power: Flame (5) = 25 base DMG + multi-hit AOE pillar (MP cost ~50), Meteorite (2) = 21 base DMG instant burst (MP cost ~12).
-        // When both learned: Flame wins when MaxMP >= 75 and CurMP >= 50 (higher total damage + AOE); Meteorite wins when MP pool is tight!
-        int curMp = (login && (uintptr_t)login > 0x100000000 && g_offset_login_curMp > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_curMp) : 100;
-        int maxMp = (login && (uintptr_t)login > 0x100000000 && g_offset_login_maxMp > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_maxMp) : 100;
-        bool hasFlame = knows(5);
-        bool hasMeteorite = knows(2);
-        if (hasFlame && hasMeteorite) {
-            // Flame deals higher base + AOE damage when Mana supports 50 MP casts comfortably; otherwise Meteorite deals higher sustained DPS!
-            if (maxMp >= 75 && curMp >= 50) return 5;
-            return 2;
-        }
-        if (hasFlame) return (maxMp >= 55 && curMp >= 50) ? 5 : (knows(4) ? 4 : (knows(17) ? 17 : 5));
-        if (hasMeteorite) return 2;
-        for (int sk : {8, 3, 11, 4, 1, 17}) { // Twister -> Lightning -> Power Wave -> Fire Ball -> Poison -> Energy Ball
-            if (knows(sk)) return sk;
-        }
-        return 0;
-    }
-
-    if (cls == ROLHeroClass::ELF) {
-        if (knows(235)) return 235; // Multi-Shot Lv220+
-        if (knows(52)) return 52;   // Penetration Lv130+
-        if (knows(24)) return 24;   // Triple Shot (Bow/Crossbow Skill)
-        return 0;
-    }
-
-    if (cls == ROLHeroClass::DL) {
-        if (knows(78)) return 78; // Fire Scream
-        if (knows(61)) return 61; // Fire Burst
-        if (knows(66)) return 66; // Force Wave (Scepter skill)
-        if (knows(60)) return 60; // Force
-        return 0;
-    }
-
-    if (cls == ROLHeroClass::SUM) {
-        if (knows(230)) return 230; // Lightning Shock
-        if (knows(215)) return 215; // Chain Lightning
-        if (knows(214)) return 214; // Drain Life
-        return 0;
-    }
-
-    return -1;
-}
-
-// ==============================================================================
 // SMART MANA POTION TIER BY CLASS & LEVEL + STARTER WEAPON CHECK
 // ==============================================================================
 static inline bool rolHeroHasStarterWeaponEquipped(void *login, ROLSettings *cfg) {
@@ -1421,7 +1311,7 @@ static bool rolEquipMultiClassGear(void *self, void *login, ROLSettings *cfg, NS
                             if (e1 >= 12) {
                                 s_lastSmartDkSwap = now;
                                 MuLoginClient_SendItemMove(login, 1, e1);
-                                invalidateOwnedSkillScan();
+
                                 return true;
                             }
                         } else if (cur0.type >= 0) {
@@ -1431,7 +1321,7 @@ static bool rolEquipMultiClassGear(void *self, void *login, ROLSettings *cfg, NS
                                 ROL_Log(@"[ROL DK SmartCombat] 🔄 Tháo vũ khí slot 0 (type=%d) -> ô %d để đổi sang %s (slot %d)",
                                         cur0.type, e0, combo.useImpaleUniria ? "Spear+Impale+Uniria" : "WeaponSkill+Satan", combo.desiredWeaponSlot);
                                 MuLoginClient_SendItemMove(login, 0, e0);
-                                invalidateOwnedSkillScan();
+
                                 return true;
                             }
                         } else {
@@ -1439,7 +1329,7 @@ static bool rolEquipMultiClassGear(void *self, void *login, ROLSettings *cfg, NS
                             ROL_Log(@"[ROL DK SmartCombat] ⚔️ Trang bị vũ khí tối ưu từ ô %d -> Slot 0 (%s)!",
                                     combo.desiredWeaponSlot, combo.useImpaleUniria ? "Spear+Impale+Uniria" : "WeaponSkill+Satan");
                             MuLoginClient_SendItemMove(login, combo.desiredWeaponSlot, 0);
-                            invalidateOwnedSkillScan();
+
                             return true;
                         }
                     }
@@ -1487,7 +1377,7 @@ static bool rolEquipMultiClassGear(void *self, void *login, ROLSettings *cfg, NS
             if (empty1 >= 12) {
                 s_lastMultiEquipAt = now;
                 MuLoginClient_SendItemMove(login, 1, empty1);
-                invalidateOwnedSkillScan();
+
                 return true;
             }
             return false;
@@ -1499,7 +1389,7 @@ static bool rolEquipMultiClassGear(void *self, void *login, ROLSettings *cfg, NS
             if (empty >= 12) {
                 s_lastMultiEquipAt = now;
                 MuLoginClient_SendItemMove(login, equipSlot, empty);
-                invalidateOwnedSkillScan();
+
                 return true;
             }
             return false;
@@ -1507,7 +1397,7 @@ static bool rolEquipMultiClassGear(void *self, void *login, ROLSettings *cfg, NS
         s_lastMultiEquipAt = now;
         ROL_Log(@"[ROL ClassEquip] ✨ [%@] Trang bị ô %d -> Slot %d!", rolHeroClassShortCode(st.cls), bagSlot, equipSlot);
         MuLoginClient_SendItemMove(login, bagSlot, equipSlot);
-        invalidateOwnedSkillScan();
+
         return true;
     };
 
@@ -1623,7 +1513,7 @@ static bool rolKeepMultiClassBagGear(void *login, ROLSettings *cfg, void *packet
 }
 
 // ==============================================================================
-// BRIDGE CALLBACKS USED BY DKFarmerBuild.h & hook_DkHelperDropFilter
+// BRIDGE CALLBACKS USED BY DKFarmerBuild.h
 // ==============================================================================
 static bool rolIsHeroTwoHandedPath(ROLSettings *cfg) {
     return rolGetOrRollHeroWeaponPath(cfg) == ROLWeaponPath::TwoHanded;
@@ -1633,68 +1523,3 @@ static bool rolEvaluateDkImpalePreferred(void *self, void *login, ROLSettings *c
     ROLDkCombatChoice c = rolEvaluateDkCombatCombo(self, login, cfg);
     return c.useImpaleUniria;
 }
-
-static bool rolWantsGroundDropForAllClasses(void *self, void *login, ROLSettings *cfg, void *muItem, int type) {
-    if (!self || (uintptr_t)login < 0x100000000 || !cfg || !muItem || type < 0) return false;
-    int cat = type / 512, sub = type % 512;
-
-    // 1. Unlearned Skill Orbs (cat 12) & Skill Scrolls (cat 15) for ANY class (DW Meteorite/Flame, MG Fire Slash, ELF Penetration/Multi-Shot, DL Fire Burst/Scream, SUM Drain Life/Chain/Shock)
-    if (cat == 12 || cat == 15) {
-        NSString *nm = getItemDisplayName(muItem);
-        if (rolIsUnlearnedSkillItemWanted(self, login, cat, sub, nm, cfg, -1, NULL)) {
-            return true;
-        }
-        return false;
-    }
-
-    // 2. Pets (Satan 13:1 & Uniria 13:2 up to 5)
-    if (type == 13 * 512 + 1) return true;
-    if (type == 13 * 512 + 2) {
-        DkInventory inv(login, cfg);
-        return inv.items && (countDkBuildBagItem(inv, type) + countDkPShopItem(login, type, false)) < 5;
-    }
-
-    // 3. Class-matching upgrades (Weapons, Shields/Offhand Books, Armor) — ZERO MuItem_FromPacket calls on bag slots!
-    if (cat <= 11) {
-        ROLHeroClass cls = rolGetHeroClass(cfg);
-        if (cls == ROLHeroClass::Unknown || !rolIsGearForClass(cls, cat, sub)) return false;
-        ROLHeroState st(login, cfg);
-        if (!st.items) return false;
-        ROLGearItem drop = rolReadMuItem(muItem, cls);
-        if (!st.canPlan(drop) || st.missingPoints(drop) > 160) return false;
-
-        if (drop.isWeapon(cls)) {
-            ROLGearItem bestW = rolReadPacketFast(st.items[0], cls);
-            if (cls == ROLHeroClass::ELF) {
-                ROLGearItem eq1 = rolReadPacketFast(st.items[1], cls);
-                if (rolIsBetterWeapon(eq1, bestW, cls, st.path)) bestW = eq1;
-            }
-            for (uint32_t s = 12; s < st.count; ++s) {
-                ROLGearItem b = rolReadPacketFast(st.items[s], cls);
-                if (b.isWeapon(cls) && rolIsBetterWeapon(b, bestW, cls, st.path)) bestW = b;
-            }
-            return rolIsBetterWeapon(drop, bestW, cls, st.path);
-        }
-        if (drop.isOffhand(cls) && st.path == ROLWeaponPath::OneHanded) {
-            ROLGearItem bestO = rolReadPacketFast(st.items[1], cls);
-            for (uint32_t s = 12; s < st.count; ++s) {
-                ROLGearItem b = rolReadPacketFast(st.items[s], cls);
-                if (b.isOffhand(cls) && rolScoreOffhand(b, cls) > rolScoreOffhand(bestO, cls)) bestO = b;
-            }
-            return rolScoreOffhand(drop, cls) > rolScoreOffhand(bestO, cls);
-        }
-        if (drop.isArmor(cls)) {
-            int p = drop.cat - 7;
-            if (p >= 0 && p < 5) {
-                ROLGearItem bestA = rolReadPacketFast(st.items[2 + p], cls);
-                for (uint32_t s = 12; s < st.count; ++s) {
-                    ROLGearItem b = rolReadPacketFast(st.items[s], cls);
-                    if (b.isArmor(cls) && b.cat == drop.cat && rolIsBetterArmor(b, bestA, cls)) bestA = b;
-                }
-                return rolIsBetterArmor(drop, bestA, cls);
-            }
-        }
-    }
-    return false;
-}
-
