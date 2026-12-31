@@ -6569,6 +6569,9 @@ static size_t g_offset_tabMapShown = 0;
 static size_t g_offset_showGameplay = 0;
 
 static void (*MuLoginClient_SendMove)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3) = NULL;
+static void (*MuLoginClient_SendMove5)(void *client, int fromX, int fromY, void *dirs, int angle, int position,
+                                      const void *method) = NULL;
+static const void *s_sendMove5Method = NULL;
 static void (*MuLoginClient_SendMoveStop)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3) = NULL;
 static void (*MuLoginClient_SendMoveStopNow)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3) = NULL;
 
@@ -8806,6 +8809,17 @@ static void hook_MuLoginClient_SendMove(void *client, uintptr_t a1, uintptr_t a2
     if (!rolPacketGuardAllow(ROLPktMove, sig, true)) return;
     emitCorrelatedHumanInput(1, estDx, estDy);
     if (orig_MuLoginClient_SendMove) orig_MuLoginClient_SendMove(client, a1, a2, a3, methodInfo);
+}
+
+static void (*orig_MuLoginClient_SendMove5)(void *client, int fromX, int fromY, void *dirs, int angle, int position,
+                                           const void *method) = NULL;
+static void hook_MuLoginClient_SendMove5(void *client, int fromX, int fromY, void *dirs, int angle, int position,
+                                         const void *method) {
+    uint64_t sig = ((uint64_t)(uint16_t)fromX << 48) | ((uint64_t)(uint16_t)fromY << 32) |
+                   ((uint64_t)(uint16_t)angle << 16) | (uint16_t)position;
+    if (orig_MuLoginClient_SendMove5 && rolPacketGuardAllow(ROLPktMove, sig, true)) {
+        orig_MuLoginClient_SendMove5(client, fromX, fromY, dirs, angle, position, method);
+    }
 }
 
 static void (*orig_MuLoginClient_SendMoveStop)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) = NULL;
@@ -21640,24 +21654,12 @@ static std::vector<TileCoord> findSafePath(void *bootstrap, TileCoord start, Til
 
     NSTimeInterval nowA = [NSDate timeIntervalSinceReferenceDate];
     if (currentMap == s_cachedAStarMap && !s_cachedAStarPath.empty() && (nowA - s_cachedAStarTime < 6.0)) {
-        float goalShift = hypotf((float)(goal.x - s_cachedAStarGoal.x), (float)(goal.y - s_cachedAStarGoal.y));
-        if (goalShift <= 2.2f) {
-            int nearestIdx = -1;
-            float bestD = 9999.0f;
-            for (int i = 0; i < (int)s_cachedAStarPath.size(); i++) {
-                float d = hypotf((float)(s_cachedAStarPath[i].x - start.x), (float)(s_cachedAStarPath[i].y - start.y));
-                if (d < bestD) { bestD = d; nearestIdx = i; }
-            }
-            if (nearestIdx >= 0 && bestD <= 2.2f && nearestIdx < (int)s_cachedAStarPath.size() - 1) {
-                std::vector<TileCoord> sub;
-                sub.push_back(start);
-                for (int i = nearestIdx + 1; i < (int)s_cachedAStarPath.size(); i++) {
-                    sub.push_back(s_cachedAStarPath[i]);
-                }
-                if (goal.x != s_cachedAStarGoal.x || goal.y != s_cachedAStarGoal.y) {
-                    sub.push_back(goal);
-                }
-                return sub;
+        if (goal.x == s_cachedAStarGoal.x && goal.y == s_cachedAStarGoal.y) {
+            auto at = std::find_if(s_cachedAStarPath.begin(), s_cachedAStarPath.end(), [start](TileCoord tile) {
+                return tile.x == start.x && tile.y == start.y;
+            });
+            if (at != s_cachedAStarPath.end() && at + 1 != s_cachedAStarPath.end()) {
+                return std::vector<TileCoord>(at, s_cachedAStarPath.end());
             }
         }
     }
@@ -22054,16 +22056,20 @@ static constexpr int kAutoMoveSegmentTiles = 12;
 static constexpr int kAutoMoveMaxPathSteps = 14;
 static constexpr CFTimeInterval kAutoMoveRetryDelay = 0.35;
 static constexpr CFTimeInterval kAutoMoveStallTime = 2.3;
+static constexpr CFTimeInterval kAutoMoveEmptyAreaWait = 0.7;
 
 static bool s_autoMoveInFlight = false;
 static void *s_autoMovePlayer = NULL;
 static int s_autoMoveMap = -1;
 static TileCoord s_autoMoveLastTile = { -1, -1 };
+static TileCoord s_autoMoveStartTile = { -1, -1 };
 static CFTimeInterval s_autoMoveLastProgress = 0;
+static CFTimeInterval s_autoMoveObservationUntil = 0;
 static CFTimeInterval s_nextAutoMoveAt = 0;
 
 static void resetStepSubTarget() {
     s_autoMoveInFlight = false;
+    s_autoMoveObservationUntil = 0;
 }
 
 static bool isPlayerWalking(void *player) {
@@ -22078,26 +22084,46 @@ static void haltAutoWalk(void *self, void *player) {
 }
 
 static bool waitForAutoMove(void *self, void *player, TileCoord tile) {
-    if (!s_autoMoveInFlight) return false;
-    if (player != s_autoMovePlayer || getCurrentMapIndex(self) != s_autoMoveMap) {
-        resetStepSubTarget();
-        return false;
-    }
-
+    if (!player) return false;
+    int map = getCurrentMapIndex(self);
     CFTimeInterval now = CACurrentMediaTime();
+    if (player != s_autoMovePlayer || map != s_autoMoveMap) {
+        resetStepSubTarget();
+        s_autoMovePlayer = player;
+        s_autoMoveMap = map;
+        s_autoMoveLastTile = tile;
+        s_autoMoveLastProgress = now;
+    }
     if (tile.x != s_autoMoveLastTile.x || tile.y != s_autoMoveLastTile.y) {
         s_autoMoveLastTile = tile;
         s_autoMoveLastProgress = now;
     }
     if (isPlayerWalking(player)) {
-        if (now - s_autoMoveLastProgress >= kAutoMoveStallTime) {
+        if (now - s_autoMoveLastProgress >= kAutoMoveStallTime &&
+            [ROLSettings shared].isBotRunning && !isUserManuallyInteracting()) {
             haltAutoWalk(self, player);
+            resetStepSubTarget();
             s_autoMoveLastProgress = now;
+            s_nextAutoMoveAt = now + kAutoMoveRetryDelay;
+            SafeAStar::s_cachedAStarPath.clear();
+            ROL_Log(@"[AutoWalk] Dừng chặng đứng im tại (%d,%d) để tìm lại đường.", tile.x, tile.y);
         }
         return true;
     }
-    // Cho engine thời gian bắt đầu bước đầu tiên của đường vừa cài.
+    if (!s_autoMoveInFlight) return false;
     if (now < s_nextAutoMoveAt) return true;
+
+    bool onFarmRoute = (g_botState == ROLBotStateFarming || g_botState == ROLBotStateNavigatingToSpot) &&
+                       [ROLSettings shared].combatMode != 0 && !s_manualGotoActive;
+    int distance = MAX(abs(tile.x - s_autoMoveStartTile.x), abs(tile.y - s_autoMoveStartTile.y));
+    if (onFarmRoute && distance >= 8 && s_cachedMonstersNear == 0 && s_cachedAttackersNear == 0 &&
+        !isInsideTownSafezone(map, tile)) {
+        if (s_autoMoveObservationUntil == 0) {
+            s_autoMoveObservationUntil = now + kAutoMoveEmptyAreaWait;
+            ROL_Log(@"[AutoWalk] Chờ dữ liệu quái tại (%d,%d) sau chặng %d ô.", tile.x, tile.y, distance);
+        }
+        if (now < s_autoMoveObservationUntil) return true;
+    }
 
     resetStepSubTarget();
     return false;
@@ -22106,15 +22132,17 @@ static bool waitForAutoMove(void *self, void *player, TileCoord tile) {
 enum class AutoMoveResult { Started, Deferred, NoPath };
 
 static AutoMoveResult installPathAndSendMove(void *self, void *player, TileCoord from, TileCoord to) {
-    void *login = getLoginClient(self);
-    if (!login || !MuLoginClient_SendMove || !g_offset_pc_lastFromTile || !g_offset_pc_lastDirs) {
-        return AutoMoveResult::Deferred;
-    }
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (!rolPktCanAttemptQuick(ROLPktMove, now)) return AutoMoveResult::Deferred;
 
     TileCoord current = getHeroCurrentCoord(self);
     if (current.x != from.x || current.y != from.y) return AutoMoveResult::Deferred;
+
+    void *login = getLoginClient(self);
+    if (!login || (!MuLoginClient_SendMove && !MuLoginClient_SendMove5) ||
+        !g_offset_pc_lastFromTile || !g_offset_pc_lastDirs) {
+        return AutoMoveResult::Deferred;
+    }
 
     bool installed = false;
     if (orig_PlayerController_InstallPath) {
@@ -22133,8 +22161,14 @@ static AutoMoveResult installPathAndSendMove(void *self, void *player, TileCoord
     }
 
     uint64_t before = s_pktBuckets[ROLPktMove].sentTotal;
-    MuLoginClient_SendMove(login, (uintptr_t)pathStart.x, (uintptr_t)pathStart.y, (uintptr_t)dirs);
-    if (orig_MuLoginClient_SendMove && s_pktBuckets[ROLPktMove].sentTotal == before) {
+    if (MuLoginClient_SendMove5) {
+        // Cùng chế độ điểm đến theo ô như game: không đặt góc joystick hay vị trí phụ trong ô.
+        MuLoginClient_SendMove5(login, pathStart.x, pathStart.y, dirs, -1, -1, s_sendMove5Method);
+    } else {
+        MuLoginClient_SendMove(login, (uintptr_t)pathStart.x, (uintptr_t)pathStart.y, (uintptr_t)dirs);
+    }
+    bool moveHooked = MuLoginClient_SendMove5 ? orig_MuLoginClient_SendMove5 != NULL : orig_MuLoginClient_SendMove != NULL;
+    if (moveHooked && s_pktBuckets[ROLPktMove].sentTotal == before) {
         haltAutoWalk(self, player);
         return AutoMoveResult::Deferred;
     }
@@ -22152,7 +22186,7 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
     if (!player || (g_offset_cLife && *(int *)((uintptr_t)self + g_offset_cLife) <= 0)) return;
     from = getHeroCurrentCoord(self);
     if (from.x <= 0 || from.y <= 0) return;
-    if (waitForAutoMove(self, player, from) || isPlayerWalking(player)) return;
+    if (waitForAutoMove(self, player, from)) return;
 
     int map = getCurrentMapIndex(self);
     SafeAStar::checkAndInvalidateCache(map);
@@ -22175,8 +22209,8 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
         s_finalTarget = goal;
         s_pathFailures = 0;
     }
-    // Khi bộ tìm đường của game từ chối hai lần, thử một ô liền kề để tránh kẹt ở góc.
-    size_t maxSteps = (s_pathFailures >= 2) ? 1 : kAutoMoveSegmentTiles;
+    // Thu ngắn chặng sau khi bộ tìm đường của game từ chối, rồi trở lại chặng dài khi đi được.
+    size_t maxSteps = MAX(1, kAutoMoveSegmentTiles >> s_pathFailures);
     std::vector<TileCoord> path = SafeAStar::findSafePath(self, from, goal, map);
     TileCoord next = from;
     for (size_t i = 1; i < path.size() && i <= maxSteps; ++i) {
@@ -22212,9 +22246,13 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
         s_autoMovePlayer = player;
         s_autoMoveMap = map;
         s_autoMoveLastTile = from;
+        s_autoMoveStartTile = from;
         s_autoMoveLastProgress = now;
+        ROL_Log(@"[AutoWalk] Bắt đầu chặng (%d,%d) -> (%d,%d), đích (%d,%d).", from.x, from.y, next.x, next.y, goal.x, goal.y);
     } else if (result == AutoMoveResult::NoPath) {
-        s_pathFailures = (s_pathFailures + 1) % 3;
+        SafeAStar::s_cachedAStarPath.clear();
+        s_pathFailures = (s_pathFailures + 1) % 5;
+        ROL_Log(@"[AutoWalk] Game từ chối chặng (%d,%d) -> (%d,%d).", from.x, from.y, next.x, next.y);
     }
 }
 
@@ -29061,36 +29099,18 @@ static void advancePatrolStationIndex(ROLSettings *cfg, int numWps) {
 
     int curMapId = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : getMapIndexFromName(cfg.targetMapName);
 
-    // Lộ trình do người dùng ghim điểm trên bản đồ: LUÔN chọn điểm kế tiếp NGẪU NHIÊN (tránh lặp lại các điểm vừa đi gần đây)
-    // để nhân vật không bao giờ đi lặp đi lặp lại 1 quãng đường cố định!
-    if (cfg && cfg.activeSavedRouteId.length > 0 && numWps >= 2) {
-        static int s_savedRouteRecent[10] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
-        static int s_savedRouteRecentCur = 0;
-        if (s_patrolStationIdx >= 0 && s_patrolStationIdx < numWps) {
-            s_savedRouteRecent[s_savedRouteRecentCur % 10] = s_patrolStationIdx;
-            s_savedRouteRecentCur++;
+    if (cfg.activeSavedRouteId.length > 0 || cfg.selectedLevelPreset < 0) {
+        static int s_pinnedPatrolDirection = 1;
+        int current = MIN(MAX(0, s_patrolStationIdx), numWps - 1);
+        if (cfg.usePingPongPatrol) {
+            if (current == 0) s_pinnedPatrolDirection = 1;
+            if (current == numWps - 1) s_pinnedPatrolDirection = -1;
+            s_patrolStationIdx = current + s_pinnedPatrolDirection;
+        } else {
+            s_patrolStationIdx = (current + 1) % numWps;
         }
-        int recentWin = MIN(numWps - 1, MIN(8, MAX(1, numWps / 2)));
-        int eligible[80];
-        int eligibleN = 0;
-        for (int i = 0; i < numWps && i < 80; i++) {
-            if (i == s_patrolStationIdx) continue;
-            bool inRecent = false;
-            for (int r = 0; r < recentWin; r++) {
-                int slot = ((s_savedRouteRecentCur - 1 - r) % 10 + 10) % 10;
-                if (s_savedRouteRecent[slot] == i) { inRecent = true; break; }
-            }
-            if (!inRecent) eligible[eligibleN++] = i;
-        }
-        if (eligibleN == 0) {
-            for (int i = 0; i < numWps && i < 80; i++) {
-                if (i != s_patrolStationIdx) eligible[eligibleN++] = i;
-            }
-        }
-        if (eligibleN > 0) {
-            s_patrolStationIdx = eligible[arc4random_uniform((uint32_t)eligibleN)];
-            return;
-        }
+        ROL_Log(@"[AutoPatrol] Trạm %d -> %d/%d.", current + 1, s_patrolStationIdx + 1, numWps);
+        return;
     }
 
     bool isQ150ActiveHunt = (cfg.heroLevel >= 150 && shouldAutoQuest150ForHero(cfg) && s_q150Phase >= 1 && s_q150Phase <= 2);
@@ -33440,8 +33460,7 @@ run_main_fsm:
                     s_humanProgressTime = now;
                     break;
                 }
-                bool pinnedPatrol = cfg.selectedLevelPreset < 0 &&
-                                    (!cfg.autoSelectRouteByLevel || cfg.activeSavedRouteId.length == 0);
+                bool pinnedPatrol = cfg.activeSavedRouteId.length > 0 || cfg.selectedLevelPreset < 0;
 
                 // 1. TÍNH TOÁN VÙNG BAO BÃI QUÁI (BOUNDING BOX CHO WIDE ROAMING)
                 int bMinX = 9999, bMaxX = -9999, bMinY = 9999, bMaxY = -9999;
@@ -33483,7 +33502,7 @@ run_main_fsm:
                 if (s_humanActiveTarget.x <= 0 || s_humanActiveTarget.y <= 0) {
                     TileCoord baseWp;
                     [wpsSnap[s_patrolStationIdx % numWps] getValue:&baseWp];
-                    if (isNarrowBridgeTile(baseWp)) {
+                    if (pinnedPatrol || isNarrowBridgeTile(baseWp)) {
                         s_humanActiveTarget = SafeAStar::snapToWalkable(self, baseWp);
                     } else {
                         s_humanActiveTarget = pickSafeJitterTile(baseWp, isFastMazeSweep ? 1 : 2);
@@ -33504,7 +33523,8 @@ run_main_fsm:
                     s_mazeStationTrackIdx = s_patrolStationIdx;
                     s_mazeStationEnteredAt = now;
                 }
-                if (isFastMazeSweep && now >= s_mazeForwardCruiseUntil && s_mazeStationEnteredAt > 0 && (now - s_mazeStationEnteredAt >= 20.0)) {
+                if (!pinnedPatrol && isFastMazeSweep && now >= s_mazeForwardCruiseUntil &&
+                    s_mazeStationEnteredAt > 0 && (now - s_mazeStationEnteredAt >= 20.0)) {
                     advancePatrolStationIndex(cfg, numWps);
                     TileCoord sweepWp;
                     [wpsSnap[s_patrolStationIdx % numWps] getValue:&sweepWp];
@@ -33794,6 +33814,11 @@ run_main_fsm:
                 }
                 bool strangerOnStation = (nearbyStranger != nil && (nearbyCompCount >= 2 || nearbyIsFriendlyFarmer || distToTarget <= 5.5f || s_cachedMonstersNear <= 1));
                 if (distToTarget <= s_patrolArriveRadius || strangerOnStation) {
+                    if (distToTarget <= s_patrolArriveRadius) {
+                        ROL_Log(@"[AutoPatrol] Đến trạm %d/%d tại (%d,%d), quái gần=%d.",
+                                s_patrolStationIdx + 1, numWps, cfg.currentCoord.x, cfg.currentCoord.y,
+                                s_cachedMonstersNear);
+                    }
                     if (strangerOnStation) {
                         s_lastCrowdSkipTime = now;
                         s_crowdFirstSeenAt = 0;
@@ -33946,7 +33971,7 @@ run_main_fsm:
                             }
                         }
                     }
-                    if (isNarrowBridgeTile(nextWp)) {
+                    if (pinnedPatrol || isNarrowBridgeTile(nextWp)) {
                         s_humanActiveTarget = SafeAStar::snapToWalkable(self, nextWp);
                         s_patrolArriveRadius = 1.8f;
                     } else {
@@ -39267,6 +39292,11 @@ static BOOL setup_game_hooks() {
             ROL_Log(@"[ROLAuto] Resolved MuLoginClient.GetShopSnapshot: %p", MuLoginClient_GetShopSnapshot);
         }
 
+        const MethodInfo *mSendMove5 = p_il2cpp_class_get_method_from_name(loginClass, "SendMove", 5);
+        if (mSendMove5) {
+            MuLoginClient_SendMove5 = (void (*)(void *, int, int, void *, int, int, const void *))(*(void **)mSendMove5);
+            s_sendMove5Method = mSendMove5;
+        }
         const MethodInfo *mSendMove = p_il2cpp_class_get_method_from_name(loginClass, "SendMove", 3);
         if (mSendMove) {
             MuLoginClient_SendMove = (void (*)(void *, uintptr_t, uintptr_t, uintptr_t))(*(void **)mSendMove);
@@ -40538,8 +40568,12 @@ static BOOL setup_game_hooks() {
                 ROL_SafeHook(fn, (void *)hook_MuLoginClient_get_DeviceHwidSource, (void **)&orig_MuLoginClient_get_DeviceHwidSource, "MuLoginClient.get_DeviceHwidSource");
             } else if (strcmp(mn, "get_MobileFlagsSource") == 0 && pc == 0 && !orig_MuLoginClient_get_MobileFlagsSource) {
                 ROL_SafeHook(fn, (void *)hook_MuLoginClient_get_MobileFlagsSource, (void **)&orig_MuLoginClient_get_MobileFlagsSource, "MuLoginClient.get_MobileFlagsSource");
-            } else if (strcmp(mn, "SendMove") == 0 && !orig_MuLoginClient_SendMove) {
-                ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendMove, (void **)&orig_MuLoginClient_SendMove, "MuLoginClient.SendMove");
+            } else if (strcmp(mn, "SendMove") == 0) {
+                if (pc == 3 && !orig_MuLoginClient_SendMove) {
+                    ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendMove, (void **)&orig_MuLoginClient_SendMove, "MuLoginClient.SendMove(3)");
+                } else if (pc == 5 && !orig_MuLoginClient_SendMove5) {
+                    ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendMove5, (void **)&orig_MuLoginClient_SendMove5, "MuLoginClient.SendMove(5)");
+                }
             } else if (strcmp(mn, "SendMoveStop") == 0 && !orig_MuLoginClient_SendMoveStop) {
                 ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendMoveStop, (void **)&orig_MuLoginClient_SendMoveStop, "MuLoginClient.SendMoveStop");
             } else if (strcmp(mn, "SendMoveStopNow") == 0 && !orig_MuLoginClient_SendMoveStopNow) {
