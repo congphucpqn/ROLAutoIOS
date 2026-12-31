@@ -18706,6 +18706,23 @@ static CorridorRoute getCorridorForSpot(TileCoord spot, int map) {
     return getRouteForMapAndSpot(map, spot);
 }
 
+static CorridorRoute getAtlansEntranceCorridor(TileCoord current, TileCoord spot) {
+    const CorridorRoute routes[] = {
+        getRouteForMapAndSpot(7, spot),
+        { g_atlans1Route, g_atlans1Count },
+        { g_atlans2Route, g_atlans2Count },
+        { g_atlans3Route, g_atlans3Count },
+    };
+    constexpr float entranceRadius = 16.0f;
+    for (const CorridorRoute &route : routes) {
+        TileCoord entrance = route.wps[0];
+        if (hypotf((float)(current.x - entrance.x), (float)(current.y - entrance.y)) <= entranceRadius) {
+            return route;
+        }
+    }
+    return { NULL, 0 };
+}
+
 // Kiểm tra xem waypoint tại idx có phải là ĐIỂM GẤP KHÚC (khúc cua / rẽ góc) hay không
 static bool isCornerWaypoint(const TileCoord *wps, int count, int idx) {
     if (!wps || count <= 2) return true;
@@ -21230,8 +21247,8 @@ static const int kProximityOffsetCount = sizeof(kProximityOffsets) / sizeof(kPro
 static uint8_t s_walkableCache[256][256];
 static int s_cachedMapNum = -999;
 
-static inline void checkAndInvalidateCache(int curMap) {
-    if (curMap != s_cachedMapNum) {
+static inline void checkAndInvalidateCache(int curMap, bool reload = false) {
+    if (reload || curMap != s_cachedMapNum) {
         memset(s_walkableCache, 0xFF, sizeof(s_walkableCache));
         s_cachedMapNum = curMap;
     }
@@ -22083,6 +22100,14 @@ static void haltAutoWalk(void *self, void *player) {
     if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
 }
 
+static void replanAutoWalk(void *self, void *player, CFTimeInterval now) {
+    haltAutoWalk(self, player);
+    resetStepSubTarget();
+    s_autoMoveLastProgress = now;
+    s_nextAutoMoveAt = now + kAutoMoveRetryDelay;
+    SafeAStar::s_cachedAStarPath.clear();
+}
+
 static bool waitForAutoMove(void *self, void *player, TileCoord tile) {
     if (!player) return false;
     int map = getCurrentMapIndex(self);
@@ -22095,17 +22120,21 @@ static bool waitForAutoMove(void *self, void *player, TileCoord tile) {
         s_autoMoveLastProgress = now;
     }
     if (tile.x != s_autoMoveLastTile.x || tile.y != s_autoMoveLastTile.y) {
+        bool returnedToSegmentStart = s_autoMoveInFlight && tile.x == s_autoMoveStartTile.x &&
+                                      tile.y == s_autoMoveStartTile.y;
         s_autoMoveLastTile = tile;
         s_autoMoveLastProgress = now;
+        if (returnedToSegmentStart && map == 7 && g_botState == ROLBotStateNavigatingToSpot &&
+            !s_manualGotoActive && !isUserManuallyInteracting()) {
+            replanAutoWalk(self, player, now);
+            ROL_Log(@"[AutoWalk] Atlans: tọa độ trở lại đầu chặng (%d,%d). Tìm lại đường từ ô hiện tại.", tile.x, tile.y);
+            return true;
+        }
     }
     if (isPlayerWalking(player)) {
         if (now - s_autoMoveLastProgress >= kAutoMoveStallTime &&
             [ROLSettings shared].isBotRunning && !isUserManuallyInteracting()) {
-            haltAutoWalk(self, player);
-            resetStepSubTarget();
-            s_autoMoveLastProgress = now;
-            s_nextAutoMoveAt = now + kAutoMoveRetryDelay;
-            SafeAStar::s_cachedAStarPath.clear();
+            replanAutoWalk(self, player, now);
             ROL_Log(@"[AutoWalk] Dừng chặng đứng im tại (%d,%d) để tìm lại đường.", tile.x, tile.y);
         }
         return true;
@@ -31728,6 +31757,8 @@ static void hook_GameBootstrap_Update(void *self) {
         s_heroJustRevivedInTown = false;
         s_humanizedRevivalWait = 0;
         g_corridorStepIdx = -1;
+        resetStepSubTarget();
+        SafeAStar::s_cachedAStarPath.clear();
         s_farmingStartTime = 0;
         s_batterySaverAutoEntered = false;
         ensureHelperStopped(self);
@@ -32755,18 +32786,46 @@ run_main_fsm:
                 targetInTown = isInsideTownSafezone(targetMapIdx, effectiveSpot);
             }
 
-            // 3. TUYỆT ĐỐI KHÔNG NẠP HÀNH LANG XUẤT CỔNG KHI ĐÃ Ở NGOÀI SAFEZONE HƯỚNG TỚI BÃI NGOÀI ĐỒNG!
-            // Các hành lang mẫu luôn bắt đầu từ cổng làng/điểm warp -> sẽ kéo nhân vật chạy ngược về cổng nếu dùng khi đang ở ngoài bãi!
-            bool skipTownExitCorridor = ((curMapIdx != 4) && !inTownSafe && !targetInTown);
-            CorridorRoute rawRoute = skipTownExitCorridor ? (CorridorRoute){ NULL, 0 } : getCorridorForSpot(effectiveSpot, targetMapIdx);
-            
+            bool navigatingAtlans = samePhysicalMap && curMapIdx == 7 && !s_manualGotoActive && !targetInTown;
+
+            // Sau một lần đổi vị trí lớn, chọn lại mốc dựa trên ô hiện tại.
+            static TileCoord s_prevNavTickCoord = { -1, -1 };
+            static NSTimeInterval s_prevNavTickTime = 0;
+            if (s_prevNavTickCoord.x > 0 && (now - s_prevNavTickTime < 1.5) &&
+                (abs(cfg.currentCoord.x - s_prevNavTickCoord.x) + abs(cfg.currentCoord.y - s_prevNavTickCoord.y) >= 15)) {
+                ROL_Log(@"[ROLAuto Nav] Phát hiện thay đổi vị trí lớn (%d,%d -> %d,%d). Tái định vị mốc hành lang!",
+                        s_prevNavTickCoord.x, s_prevNavTickCoord.y, cfg.currentCoord.x, cfg.currentCoord.y);
+                g_corridorStepIdx = -1;
+                if (navigatingAtlans && s_autoMoveInFlight) {
+                    replanAutoWalk(self, player, CACurrentMediaTime());
+                }
+            }
+            s_prevNavTickCoord = cfg.currentCoord;
+            s_prevNavTickTime = now;
+
             // Tự động phân đoạn dày (Densification): đảm bảo các điểm di chuyển luôn gần nhau (khoảng cách <= 4.0 ô)
             static TileCoord s_denseRouteWps[512];
             static int s_denseRouteCount = 0;
             static const TileCoord *s_lastDenseSourceWps = NULL;
             static int s_lastDenseSourceCount = 0;
+            static CorridorRoute s_atlansEntranceCorridor = { NULL, 0 };
+
+            // Ở Atlans, tiếp tục lộ trình của cổng đã vào qua đoạn ngoài vùng an toàn.
+            bool skipTownExitCorridor = curMapIdx != 4 && !inTownSafe && !targetInTown;
+            CorridorRoute rawRoute = { NULL, 0 };
+            if (navigatingAtlans) {
+                if (g_corridorStepIdx < 0 || s_atlansEntranceCorridor.wps != s_lastDenseSourceWps) {
+                    s_atlansEntranceCorridor = getAtlansEntranceCorridor(cfg.currentCoord, effectiveSpot);
+                }
+                rawRoute = s_atlansEntranceCorridor;
+            } else {
+                s_atlansEntranceCorridor = { NULL, 0 };
+                if (!skipTownExitCorridor) rawRoute = getCorridorForSpot(effectiveSpot, targetMapIdx);
+            }
+            bool usingAtlansEntrance = navigatingAtlans && rawRoute.count > 0;
             
             if (rawRoute.wps != s_lastDenseSourceWps || rawRoute.count != s_lastDenseSourceCount) {
+                if (navigatingAtlans) g_corridorStepIdx = -1;
                 s_denseRouteCount = densifyRoute(rawRoute.wps, rawRoute.count, s_denseRouteWps, 512, 4.0f);
                 s_lastDenseSourceWps = rawRoute.wps;
                 s_lastDenseSourceCount = rawRoute.count;
@@ -32775,18 +32834,6 @@ run_main_fsm:
                             s_denseRouteCount, cfg.targetMapName);
                 }
             }
-            
-            // Phát hiện nhảy vị trí đột ngột trong khi đang chạy hành lang (ví dụ chết hồi sinh về thành) -> Reset mốc hành lang ngay!
-            static TileCoord s_prevNavTickCoord = { -1, -1 };
-            static NSTimeInterval s_prevNavTickTime = 0;
-            if (s_prevNavTickCoord.x > 0 && (now - s_prevNavTickTime < 1.5) &&
-                (abs(cfg.currentCoord.x - s_prevNavTickCoord.x) + abs(cfg.currentCoord.y - s_prevNavTickCoord.y) >= 15)) {
-                ROL_Log(@"[ROLAuto Nav] Phát hiện thay đổi vị trí lớn (%d,%d -> %d,%d). Tái định vị mốc hành lang!",
-                        s_prevNavTickCoord.x, s_prevNavTickCoord.y, cfg.currentCoord.x, cfg.currentCoord.y);
-                g_corridorStepIdx = -1;
-            }
-            s_prevNavTickCoord = cfg.currentCoord;
-            s_prevNavTickTime = now;
             
             inTownSafe = isInsideTownSafezone(curMapIdx, cfg.currentCoord);
             float distToFinalDest = hypotf((float)(cfg.currentCoord.x - effectiveSpot.x), (float)(cfg.currentCoord.y - effectiveSpot.y));
@@ -32823,8 +32870,13 @@ run_main_fsm:
                 }
                 // BẮT BUỘC nhân vật phải đi tới gần bãi (cự ly <= 12.0 ô) hoặc đi hết hành lang cắt tỉa (g_corridorStepIdx >= s_bestDestWpIdx && bestWpDist <= 15.0f)
                 // TUYỆT ĐỐI KHÔNG ngắt hành lang sớm chỉ vì nhìn thấy quái ở cổng làng!
+                int completedCorridorIdx = s_bestDestWpIdx + (usingAtlansEntrance ? 1 : 0);
                 bool reachedPatrolSpot = (bestWpDist <= 12.0f) ||
-                                         (s_denseRouteCount > 0 && g_corridorStepIdx >= s_bestDestWpIdx && s_bestDestWpIdx >= 0 && bestWpDist <= 15.0f);
+                                         (s_denseRouteCount > 0 && g_corridorStepIdx >= completedCorridorIdx &&
+                                          s_bestDestWpIdx >= 0 && bestWpDist <= 15.0f);
+                if (reachedPatrolSpot && usingAtlansEntrance) {
+                    reachedPatrolSpot = SafeAStar::hasLineOfSight(self, cfg.currentCoord, bestWp, false);
+                }
                 if (reachedPatrolSpot) {
                     distToFinalDest = 0.0f;
                     effectiveSpot = bestWp;
@@ -32841,7 +32893,8 @@ run_main_fsm:
             }
             
             // Nhân vật PHẢI chạy hết hành lang tới bãi quái cấp cao mục tiêu (distToFinalDest <= arriveEuclid)
-            if (samePhysicalMap && (!inTownSafe || targetInTown) && distToFinalDest <= arriveEuclid) {
+            if (samePhysicalMap && (!inTownSafe || targetInTown) && distToFinalDest <= arriveEuclid &&
+                (!usingAtlansEntrance || SafeAStar::hasLineOfSight(self, cfg.currentCoord, effectiveSpot, false))) {
                 if (waitForAutoMove(self, player, cfg.currentCoord)) break;
                 // ĐÃ Ở TẠI BÃI TRAIN HOẶC BẮT GẶP QUÁI NGOÀI LÀNG! Chuyển ngay sang trạng thái Farming!
                 g_corridorStepIdx = -1;
@@ -32895,17 +32948,18 @@ run_main_fsm:
             bool canSeeDirectlyToSpot = (samePhysicalMap && (!inTownSafe || targetInTown) && distToFinalDest <= 20.0f &&
                                          SafeAStar::hasLineOfSight(self, cfg.currentCoord, effectiveSpot, false) &&
                                          rolIsSegmentSafeFromDangerMonsters(cfg.currentCoord, effectiveSpot));
-            bool alreadyPastCorridor = (!inTownSafe && s_bestDestWpIdx >= 0 && distToFinalDest <= minWpToDestDist + 2.0f);
-            
+            bool alreadyPastCorridor = (!usingAtlansEntrance && !inTownSafe && s_bestDestWpIdx >= 0 &&
+                                        distToFinalDest <= minWpToDestDist + 2.0f);
+            int directLegIdx = effectiveLimitIdx + (usingAtlansEntrance ? 1 : 0);
+
             TileCoord targetWp = effectiveSpot;
             
             if (s_denseRouteCount <= 0 || s_bestDestWpIdx < 0) {
                 targetWp = effectiveSpot;
                 g_corridorStepIdx = -1;
             } else if (canSeeDirectlyToSpot || alreadyPastCorridor) {
-                targetWp = effectiveSpot;
-                if (effectiveLimitIdx >= 0 && g_corridorStepIdx < effectiveLimitIdx) {
-                    g_corridorStepIdx = effectiveLimitIdx;
+                if (g_corridorStepIdx < directLegIdx) {
+                    g_corridorStepIdx = directLegIdx;
                 }
             } else {
                 // Khởi tạo mốc hành lang xuất phát gần vị trí hiện tại nhất (trong phạm vi <= effectiveLimitIdx):
@@ -32934,10 +32988,7 @@ run_main_fsm:
                             s_denseRouteWps[g_corridorStepIdx].x, s_denseRouteWps[g_corridorStepIdx].y);
                 }
                 
-                // Đã đến hoặc vượt quá mốc cắt tỉa gần đích: Đi thẳng tới đích
-                if (g_corridorStepIdx >= effectiveLimitIdx) {
-                    targetWp = effectiveSpot;
-                } else {
+                if (g_corridorStepIdx < directLegIdx) {
                     // LOOKAHEAD STRING PULLING (LẤY ĐOẠN NGẮN NHẤT & TRÁNH KHÚC CUA GẤP ĐI VÒNG):
                     // Quét tối đa 8 mốc phía trước, ưu tiên tầm nhìn thẳng có khoảng hở tường rộng (useHardInflation=true)
                     // để cắt mượt các khúc cua mà không bao giờ cọ tường/gốc cây!
@@ -32967,7 +33018,8 @@ run_main_fsm:
                     float dyWp = (float)(cfg.currentCoord.y - targetWp.y);
                     float distToWp = sqrtf(dxWp * dxWp + dyWp * dyWp);
                     
-                    bool isCorner = isCornerWaypoint(s_denseRouteWps, s_denseRouteCount, g_corridorStepIdx);
+                    bool isCorner = isCornerWaypoint(s_denseRouteWps, s_denseRouteCount, g_corridorStepIdx) ||
+                                    (usingAtlansEntrance && g_corridorStepIdx == effectiveLimitIdx);
                     // Dung sai qua mốc sải bước mượt mà: 1.8 ô cho góc cua, 3.2 ô cho đoạn thẳng
                     float advanceTol = isCorner ? 1.8f : 3.2f;
                     bool shouldAdvance = (distToWp <= advanceTol);
@@ -32985,11 +33037,10 @@ run_main_fsm:
                     if (shouldAdvance) {
                         int oldIdx = g_corridorStepIdx;
                         g_corridorStepIdx++;
-                        if (g_corridorStepIdx < effectiveLimitIdx) {
+                        if (g_corridorStepIdx < directLegIdx) {
                             targetWp = s_denseRouteWps[g_corridorStepIdx];
                         } else {
                             targetWp = effectiveSpot;
-                            g_corridorStepIdx = effectiveLimitIdx;
                         }
                         ROL_Log(@"[ROLAuto Nav] Đã qua mốc [%d] (cách %.1f ô, %s). Tiến tới mốc [%d/%d]: (%d, %d)",
                                 oldIdx, distToWp, isCorner ? "GÓC CUA" : "ĐOẠN THẲNG",
@@ -33037,9 +33088,17 @@ run_main_fsm:
                 }
             }
 
-            // Nếu đứng bất động 1 ô quá 6.0s (quái chặn đường hoặc kẹt mesh):
-            // Nudge/re-sync với server để nhân vật thoát kẹt
             if (s_navCoordChangeTime > 0 && (now - s_navCoordChangeTime > 6.0)) {
+                if (navigatingAtlans) {
+                    replanAutoWalk(self, player, CACurrentMediaTime());
+                    SafeAStar::checkAndInvalidateCache(curMapIdx, true);
+                    s_finalTarget = { -1, -1 };
+                    s_navCoordChangeTime = now;
+                    g_statusText = @"Đang tìm lại đường ở Atlans...";
+                    ROL_Log(@"[ROLAuto Nav] Đứng im tại Atlans (%d,%d) quá 6 giây. Tìm lại đường tới (%d,%d).",
+                            cfg.currentCoord.x, cfg.currentCoord.y, targetWp.x, targetWp.y);
+                    break;
+                }
                 ROL_Log(@"[ROLAuto Nav] Bất động tại (%d, %d) quá 6.0s. Đồng bộ lại vị trí với server và tiếp tục tới (%d, %d)...",
                         cfg.currentCoord.x, cfg.currentCoord.y, targetWp.x, targetWp.y);
                 syncServerPosition(self, cfg.currentCoord, targetWp);
