@@ -6571,7 +6571,6 @@ static size_t g_offset_showGameplay = 0;
 static void (*MuLoginClient_SendMove)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3) = NULL;
 static void (*MuLoginClient_SendMoveStop)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3) = NULL;
 static void (*MuLoginClient_SendMoveStopNow)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3) = NULL;
-static bool s_allowSendMoveStopNow = true;
 
 static void (*MuLoginClient_SendPosition)(void *client, int x, int y) = NULL;
 
@@ -8836,11 +8835,6 @@ static bool rolIsSensitiveBotChatText(NSString *msg) {
 
 static void (*orig_MuLoginClient_SendMoveStopNow)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) = NULL;
 static void hook_MuLoginClient_SendMoveStopNow(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) {
-    ROLSettings *cfg = [ROLSettings shared];
-    if (!s_allowSendMoveStopNow && cfg && cfg.isBotRunning && !isUserManuallyInteracting()) {
-        s_pktBuckets[ROLPktMoveStopNow].blockedRepeat++;
-        return;
-    }
     uint64_t sig = ((uint64_t)(a1 & 0xFFFFu) << 16) ^ (uint64_t)(a2 & 0xFFFFu);
     if (!rolPacketGuardAllow(ROLPktMoveStopNow, sig, true)) return;
     if (orig_MuLoginClient_SendMoveStopNow) orig_MuLoginClient_SendMoveStopNow(client, a1, a2, a3, methodInfo);
@@ -12067,7 +12061,8 @@ static inline bool isHeroActivelyTakingDamage() {
 static size_t g_offset_npc_tileX = 0;
 static size_t g_offset_npc_tileY = 0;
 
-static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadius, int *outNearestKey, TileCoord *outNearestCoord) {
+static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadius, int *outNearestKey,
+                               TileCoord *outNearestCoord, bool attackableOnly = false) {
     if (outNearestKey) *outNearestKey = -1;
     if (outNearestCoord) *outNearestCoord = (TileCoord){0, 0};
     if (!self || g_offset_npcs == 0) return 0;
@@ -12102,7 +12097,7 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
     ROLSettings *scanCfg = [ROLSettings shared];
     int maxSafeMonLvl = 999;
     int heroArmorPieces = 5;
-    bool enforceLowLvlSafety = getLowLevelFarmerMaxSafeMonLevel(self, scanCfg, &maxSafeMonLvl, &heroArmorPieces);
+    bool enforceLowLvlSafety = !attackableOnly && getLowLevelFarmerMaxSafeMonLevel(self, scanCfg, &maxSafeMonLvl, &heroArmorPieces);
     ROLDangerMonsterInfo nearestDanger = { -1, -1, 0, {0, 0}, 9999.0f, nowSec };
 
     // VÒNG QUÉT 1 (nhanh): Thu thập vị trí mọi quái vượt cấp quanh nhân vật (tối thiểu 13.5 ô)
@@ -12153,10 +12148,10 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
         }
         s_liveDangerMonCount = dangerCoordCount;
         s_liveDangerMonUpdatedAt = nowSec;
-    } else {
+    } else if (!attackableOnly) {
         s_liveDangerMonCount = 0;
     }
-    
+
     struct ROLScanMonCand {
         int key;
         int tx, ty;
@@ -12241,6 +12236,11 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
         }
         if (dist > scanRadius) continue;
 
+        if (attackableOnly) {
+            if (tx > 0 && ty > 0 && rolHasLineOfSight(self, heroCoord, (TileCoord){tx, ty})) return 1;
+            continue;
+        }
+
         // 6. Kiểm tra blacklist tạm thời (chống kẹt góc/khuất tường)
         if (isMonsterBlacklisted(key, nowSec)) {
             if (!(isHeroUnderAtk && dist <= 1.8f)) {
@@ -12319,6 +12319,8 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
             closestMonLvl = curCandMonLvl;
         }
     }
+
+    if (attackableOnly) return 0;
 
     // VÒNG CHẤM ĐIỂM ĐÁM ĐÔNG QUÁI (PACK DENSITY BONUS) + ƯU TIÊN GÓC NÓN XUYÊN TÊN CHO ELF:
     int curMapScan = getCurrentMapIndex(self);
@@ -22048,348 +22050,174 @@ static void checkDesyncAndRecover(void *self, ROLSettings *cfg, NSTimeInterval n
     syncServerPosition(self, cfg.currentCoord, cfg.currentCoord);
 }
 
-static bool installPathAndSendMove(void *self, void *player, TileCoord from, int tx, int ty, float stopDist) {
-    if (!player || tx <= 0 || ty <= 0) return false;
+static constexpr int kAutoMoveSegmentTiles = 4;
+static constexpr CFTimeInterval kAutoMoveOrderGap = 1.2;
+static constexpr CFTimeInterval kAutoMoveSettleTime = 0.45;
+static constexpr CFTimeInterval kAutoMoveStallTime = 2.3;
 
-    // Không sửa path local của PlayerController nếu ngân sách SendMove đang hạ nhiệt (tránh lệch tọa độ client-server & flood block!)
-    NSTimeInterval nowPre = [NSDate timeIntervalSinceReferenceDate];
-    if (!isUserManuallyInteracting() && [ROLSettings shared].isBotRunning &&
-        !rolPktCanAttemptQuick(ROLPktMove, nowPre)) {
-        return false;
-    }
-    
-    TileCoord cur = (self && GameBootstrap_get_Player) ? getHeroCurrentCoord(self) : from;
-    if (cur.x <= 0 || cur.y <= 0) cur = from;
-    if (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player) &&
-        PlayerController_LeadForRepath && PlayerController_get_StepsLeft &&
-        PlayerController_get_StepsLeft(player) >= 1) {
-        uint64_t rawLead = PlayerController_LeadForRepath(player);
-        TileCoord lead = { (int)(rawLead & 0xFFFFFFFF), (int)(rawLead >> 32) };
-        if (lead.x > 0 && lead.x < 500 && lead.y > 0 && lead.y < 500 &&
-            abs(lead.x - cur.x) <= 2 && abs(lead.y - cur.y) <= 2) {
-            cur = lead;
-        }
-    }
-
-    bool ok = false;
-    if (orig_PlayerController_InstallPath) {
-        ok = orig_PlayerController_InstallPath(player, cur, tx, ty, stopDist, NULL);
-    } else if (PlayerController_InstallPath) {
-        ok = PlayerController_InstallPath(player, cur, tx, ty, stopDist);
-    }
-    if (!ok) return false;
-
-    if (g_offset_pc_lastFromTile > 0 && g_offset_pc_lastDirs > 0) {
-        TileCoord lastFrom = *(TileCoord *)((uintptr_t)player + g_offset_pc_lastFromTile);
-        void *dirs = *(void **)((uintptr_t)player + g_offset_pc_lastDirs);
-        int dirCount = dirs ? *(int32_t *)((uintptr_t)dirs + 0x18) : 0;
-        if (dirCount < 1) return false;
-
-        if (g_offset_pc_lastMoveInstalled > 0) {
-            *(uint8_t *)((uintptr_t)player + g_offset_pc_lastMoveInstalled) = 1;
-        }
-        void *login = self ? getLoginClient(self) : NULL;
-        if (login && MuLoginClient_SendMove) {
-            static TileCoord s_lastMoveSentFrom = { -1, -1 };
-            static int s_sameFromSendCount = 0;
-            static NSTimeInterval s_lastSameFromSendTime = 0;
-            NSTimeInterval nowMove = [NSDate timeIntervalSinceReferenceDate];
-            if (lastFrom.x == s_lastMoveSentFrom.x && lastFrom.y == s_lastMoveSentFrom.y) {
-                s_sameFromSendCount++;
-                if (s_sameFromSendCount >= 2 && (nowMove - s_lastSameFromSendTime < 0.65)) {
-                    return false; // Chặn spam SendMove liên tục tại cùng 1 vị trí khi bị kẹt địa hình
-                }
-            } else {
-                s_lastMoveSentFrom = lastFrom;
-                s_sameFromSendCount = 0;
-            }
-            s_lastSameFromSendTime = nowMove;
-
-            uint64_t prevMoveSent = s_pktBuckets[ROLPktMove].sentTotal;
-            MuLoginClient_SendMove(login, (uintptr_t)lastFrom.x, (uintptr_t)lastFrom.y, (uintptr_t)dirs);
-            if (orig_MuLoginClient_SendMove && s_pktBuckets[ROLPktMove].sentTotal == prevMoveSent) {
-                return false;
-            }
-            s_lastServerSyncedCoord = lastFrom;
-            s_lastServerSyncTime = nowMove;
-            static int s_sendMoveLogCount = 0;
-            if (++s_sendMoveLogCount % 5 == 1) {
-                ROL_Log(@"[ROLAuto SendMove #%d] from=(%d, %d) -> to=(%d, %d) steps=%d",
-                        s_sendMoveLogCount, lastFrom.x, lastFrom.y, tx, ty, dirCount);
-            }
-        }
-    }
-    return true;
-}
-
-// ==============================================================================
-// STEP TOWARDS TARGET WITH SMOOTH CONTINUOUS STRIDE (UP TO 10 TILES, 100% SERVER SYNC)
-// ==============================================================================
-
-static TileCoord s_currentSubTarget = { -1, -1 };
-static TileCoord s_stepStartCoord = { -1, -1 };
-static NSTimeInterval s_stepStartTime = 0;
-static NSTimeInterval s_lastSendMoveTime = 0;
-static NSTimeInterval s_syncDwellUntil = 0;
-static bool s_isSyncDwelling = false;
-static TileCoord s_lastPosForStuck = { -1, -1 };
-static NSTimeInterval s_lastPosChangeTime = 0;
+static bool s_autoMoveInFlight = false;
+static void *s_autoMovePlayer = NULL;
+static int s_autoMoveMap = -1;
+static TileCoord s_autoMoveLastTile = { -1, -1 };
+static CFTimeInterval s_autoMoveLastProgress = 0;
+static CFTimeInterval s_autoMoveSettledAt = 0;
+static CFTimeInterval s_nextAutoMoveAt = 0;
 
 static void resetStepSubTarget() {
-    s_currentSubTarget = { -1, -1 };
-    s_stepStartCoord = { -1, -1 };
-    s_stepStartTime = 0;
-    s_isSyncDwelling = false;
-    s_allowSendMoveStopNow = true;
+    s_autoMoveInFlight = false;
+    s_autoMoveSettledAt = 0;
+}
+
+static bool isPlayerWalking(void *player) {
+    if (!player) return false;
+    if (PlayerController_get_IsMoving) return PlayerController_get_IsMoving(player);
+    return PlayerController_get_StepsLeft && PlayerController_get_StepsLeft(player) > 0;
+}
+
+static void haltAutoWalk(void *self, void *player) {
+    if (player && PlayerController_Halt) PlayerController_Halt(player);
+    if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+}
+
+static bool waitForAutoMove(void *self, void *player, TileCoord tile) {
+    if (!s_autoMoveInFlight) return false;
+    if (player != s_autoMovePlayer || getCurrentMapIndex(self) != s_autoMoveMap) {
+        resetStepSubTarget();
+        return false;
+    }
+
+    CFTimeInterval now = CACurrentMediaTime();
+    if (tile.x != s_autoMoveLastTile.x || tile.y != s_autoMoveLastTile.y) {
+        s_autoMoveLastTile = tile;
+        s_autoMoveLastProgress = now;
+        s_autoMoveSettledAt = 0;
+    }
+    if (isPlayerWalking(player)) {
+        s_autoMoveSettledAt = 0;
+        if (now - s_autoMoveLastProgress >= kAutoMoveStallTime) {
+            haltAutoWalk(self, player);
+            s_autoMoveLastProgress = now;
+        }
+        return true;
+    }
+    if (s_autoMoveSettledAt == 0) s_autoMoveSettledAt = now + kAutoMoveSettleTime;
+    if (now < s_autoMoveSettledAt) return true;
+
+    resetStepSubTarget();
+    return false;
+}
+
+enum class AutoMoveResult { Started, Deferred, NoPath };
+
+static AutoMoveResult installPathAndSendMove(void *self, void *player, TileCoord from, TileCoord to) {
+    void *login = getLoginClient(self);
+    if (!login || !MuLoginClient_SendMove || !g_offset_pc_lastFromTile || !g_offset_pc_lastDirs) {
+        return AutoMoveResult::Deferred;
+    }
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!rolPktCanAttemptQuick(ROLPktMove, now)) return AutoMoveResult::Deferred;
+
+    TileCoord current = getHeroCurrentCoord(self);
+    if (current.x != from.x || current.y != from.y) return AutoMoveResult::Deferred;
+
+    bool installed = false;
+    if (orig_PlayerController_InstallPath) {
+        installed = orig_PlayerController_InstallPath(player, from, to.x, to.y, 0.0f, NULL);
+    } else if (PlayerController_InstallPath) {
+        installed = PlayerController_InstallPath(player, from, to.x, to.y, 0.0f);
+    }
+    if (!installed) return AutoMoveResult::NoPath;
+
+    TileCoord pathStart = *(TileCoord *)((uintptr_t)player + g_offset_pc_lastFromTile);
+    void *dirs = *(void **)((uintptr_t)player + g_offset_pc_lastDirs);
+    int steps = dirs ? *(int32_t *)((uintptr_t)dirs + 0x18) : 0;
+    if (pathStart.x != from.x || pathStart.y != from.y || steps < 1 || steps > kAutoMoveSegmentTiles) {
+        haltAutoWalk(self, player);
+        return AutoMoveResult::NoPath;
+    }
+
+    uint64_t before = s_pktBuckets[ROLPktMove].sentTotal;
+    MuLoginClient_SendMove(login, (uintptr_t)pathStart.x, (uintptr_t)pathStart.y, (uintptr_t)dirs);
+    if (orig_MuLoginClient_SendMove && s_pktBuckets[ROLPktMove].sentTotal == before) {
+        haltAutoWalk(self, player);
+        return AutoMoveResult::Deferred;
+    }
+    if (g_offset_pc_lastMoveInstalled) {
+        *(uint8_t *)((uintptr_t)player + g_offset_pc_lastMoveInstalled) = 1;
+    }
+    s_lastServerSyncedCoord = pathStart;
+    s_lastServerSyncTime = now;
+    return AutoMoveResult::Started;
 }
 
 static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
-    if (!self) return;
-    if (to.x <= 0 || to.y <= 0) return;
-    
+    if (!self || from.x <= 0 || from.y <= 0 || to.x <= 0 || to.y <= 0) return;
     void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(self) : NULL;
-    if (!player) return;
-    
-    if (g_offset_cLife > 0) {
-        int life = *(int *)((uintptr_t)self + g_offset_cLife);
-        if (life <= 0) return;
-    }
-    
-    int curMapForSnap = getCurrentMapIndex(self);
-    SafeAStar::checkAndInvalidateCache(curMapForSnap);
-    TileCoord validTo = SafeAStar::snapToWalkable(self, to);
-    
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    
-    // 1. Đã chạm đích cuối cùng (<= 0.8 ô): Dừng gọn gàng & đồng bộ điểm dừng với server
-    float distToFinal = hypotf((float)(validTo.x - from.x), (float)(validTo.y - from.y));
-    if (distToFinal <= 0.8f) {
-        if (s_finalTarget.x > 0 || (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player))) {
-            s_finalTarget = { -1, -1 };
-            resetStepSubTarget();
-            if (PlayerController_Halt) PlayerController_Halt(player);
-            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-        }
-        return;
-    }
-    
-    bool isMoving = (PlayerController_get_IsMoving ? PlayerController_get_IsMoving(player) : false);
-    int stepsLeft = (PlayerController_get_StepsLeft ? PlayerController_get_StepsLeft(player) : (isMoving ? 1 : 0));
+    if (!player || (g_offset_cLife && *(int *)((uintptr_t)self + g_offset_cLife) <= 0)) return;
+    if (waitForAutoMove(self, player, from) || isPlayerWalking(player)) return;
 
-    // 2. Đích cuối thay đổi: tránh reset lộ trình đang bước mượt khi mục tiêu chỉ nhích nhẹ <= 3.5 ô
-    if (s_finalTarget.x != validTo.x || s_finalTarget.y != validTo.y) {
-        float targetShift = (s_finalTarget.x > 0) ? hypotf((float)(validTo.x - s_finalTarget.x), (float)(validTo.y - s_finalTarget.y)) : 99.0f;
-        s_finalTarget = validTo;
-        if (!isMoving || targetShift > 3.5f) {
-            resetStepSubTarget();
-        }
-    }
-    
-    // 3. Theo dõi dịch chuyển thực tế để chống kẹt nhanh (2.2s)
-    int movedDist = (s_lastPosForStuck.x < 0) ? 99 : (abs(from.x - s_lastPosForStuck.x) + abs(from.y - s_lastPosForStuck.y));
-    if (movedDist >= 1) {
-        s_lastPosForStuck = from;
-        s_lastPosChangeTime = now;
-    }
-    
-    // 4. Đang đi theo gói SendMove: nối chặng kế sớm & mượt mà trước khi nhân vật kịp dừng bước (stepsLeft <= 3 || distToSub <= 2.3f)
-    ROLHumanPersona movePersona = getHumanPersona([ROLSettings shared]);
-    if (s_currentSubTarget.x > 0 && s_currentSubTarget.y > 0) {
-        float distToSub = hypotf((float)(s_currentSubTarget.x - from.x), (float)(s_currentSubTarget.y - from.y));
-        double chainMinGap = (double)movePersona.moveGapBaseSec * rolHumanAsymRand(0.76, 1.08, movePersona.seed);
-        if (chainMinGap < 0.36) chainMinGap = 0.36;
-        bool nearingSubWithMore = (distToFinal > 2.4f && (stepsLeft <= 3 || distToSub <= 2.3f) && (now - s_lastSendMoveTime >= chainMinGap));
-        bool reachedSub = (distToSub <= 0.9f || (isMoving && stepsLeft == 0));
-        bool stoppedNaturally = (!isMoving && s_stepStartTime > 0 && (now - s_stepStartTime >= 0.72));
-        bool stalled = (s_lastPosChangeTime > 0 && (now - s_lastPosChangeTime >= 2.3));
-        bool dangerBlockingSub = (!rolIsSegmentSafeFromDangerMonsters(from, s_currentSubTarget) && (now - s_lastSendMoveTime >= 0.42));
-        
-        static int s_consecutiveStalls = 0;
-        if (nearingSubWithMore || reachedSub || stoppedNaturally || stalled || dangerBlockingSub) {
-            if (stalled) {
-                s_consecutiveStalls++;
-                ROL_Log(@"[ROLAuto Nav] Kẹt lần %d tại (%d, %d) khi bước tới (%d, %d). Dừng đồng bộ & né góc...",
-                        s_consecutiveStalls, from.x, from.y, s_currentSubTarget.x, s_currentSubTarget.y);
-                if (PlayerController_Halt) PlayerController_Halt(player);
-                if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-                int curMap = getCurrentMapIndex(self);
-                bool isOnNarrowCorridor = (curMap == 2 && from.y >= 220 && from.y <= 224 && from.x >= 165 && from.x <= 190);
-                bool underAtkStall = isHeroActivelyTakingDamage();
-                if ((s_consecutiveStalls >= 2 || underAtkStall) && !isOnNarrowCorridor) {
-                    // Bước né chéo thoát kẹt ngay lập tức (khi bị quái chặn đánh không đợi tới lần kẹt 2!)
-                    float baseAng = atan2f((float)(validTo.y - from.y), (float)(validTo.x - from.x));
-                    float sideSgn = (s_consecutiveStalls % 2 == 0) ? 1.0f : -1.0f;
-                    const float kEscDeg[4] = { 65.0f * sideSgn, -65.0f * sideSgn, 105.0f * sideSgn, -105.0f * sideSgn };
-                    TileCoord evade = from;
-                    for (int ei = 0; ei < 4; ei++) {
-                        float r = baseAng + kEscDeg[ei] * (3.14159265f / 180.0f);
-                        TileCoord c = { from.x + (int)roundf(cosf(r) * 3.0f), from.y + (int)roundf(sinf(r) * 3.0f) };
-                        if (c.x > 5 && c.x < 250 && c.y > 5 && c.y < 250 &&
-                            SafeAStar::isRawWalkable(self, c.x, c.y) &&
-                            SafeAStar::hasLineOfSight(self, from, c, false)) {
-                            evade = c;
-                            break;
-                        }
-                    }
-                    if (evade.x != from.x || evade.y != from.y) {
-                        installPathAndSendMove(self, player, from, evade.x, evade.y, 0.0f);
-                    }
-                }
-            } else {
-                s_consecutiveStalls = 0;
-            }
-            resetStepSubTarget();
-            s_lastPosChangeTime = now;
-        } else {
-            return; // Đang di chuyển đồng bộ trên Server -> giữ nguyên chuyển động!
-        }
-    }
-    
-    // Nếu đang trong khoảng nghỉ thoáng tay an toàn (micro-break 0.8..2.6s) và không bị quái đánh / không có quái vượt cấp gần -> giữ nhịp dừng tự nhiên
-    if (s_humanMicroPauseUntil > now && g_botState == ROLBotStateFarming && !isHeroActivelyTakingDamage() &&
-        getHeroHpPercent() >= 80.0f && rolMinDistToLiveDangerMonsters(from, now, NULL) > 8.5f) {
+    int map = getCurrentMapIndex(self);
+    SafeAStar::checkAndInvalidateCache(map);
+    TileCoord goal = SafeAStar::snapToWalkable(self, to);
+    if (from.x == goal.x && from.y == goal.y) {
+        s_finalTarget = { -1, -1 };
         return;
     }
 
-    double minSendInterval = (isMoving
-        ? ((double)movePersona.moveGapBaseSec * rolHumanAsymRand(0.72, 1.04, movePersona.seed))
-        : ((double)movePersona.moveGapBaseSec * rolHumanAsymRand(0.65, 0.96, movePersona.seed)));
-    if (minSendInterval < 0.34) minSendInterval = 0.34;
-    if (now - s_lastSendMoveTime < minSendInterval) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now < s_nextAutoMoveAt) return;
+    NSTimeInterval wallTime = [NSDate timeIntervalSinceReferenceDate];
+    if (s_humanMicroPauseUntil > wallTime && g_botState == ROLBotStateFarming && !isHeroActivelyTakingDamage() &&
+        getHeroHpPercent() >= 80.0f && rolMinDistToLiveDangerMonsters(from, wallTime, NULL) > 8.5f) {
+        return;
+    }
 
-    // CHỐNG SPAM REQUEST GỬI LÊN SERVER (TRÁNH NGUY CƠ BLOCK ACCOUNT):
-    // Chỉ throttle khi nhân vật đứng yên VÀ đang cố bước tới CÙNG MỘT MỤC TIÊU (kẹt địa hình).
-    // Nếu đích đến validTo thay đổi (chuyển trạm hoặc đổi mục tiêu mới): Cho phép bước ngay lập tức không bị khựng đơ!
-    static TileCoord s_lastThrottledFrom = { -1, -1 };
-    static TileCoord s_lastThrottledTo = { -1, -1 };
-    static NSTimeInterval s_lastThrottledTime = 0;
-    if (!isMoving && from.x == s_lastThrottledFrom.x && from.y == s_lastThrottledFrom.y &&
-        validTo.x == s_lastThrottledTo.x && validTo.y == s_lastThrottledTo.y) {
-        if (now - s_lastThrottledTime < 0.35) {
-            return;
+    static int s_pathFailures = 0;
+    if (s_finalTarget.x != goal.x || s_finalTarget.y != goal.y) {
+        s_finalTarget = goal;
+        s_pathFailures = 0;
+    }
+    // Khi bộ tìm đường của game từ chối hai lần, thử một ô liền kề để tránh kẹt ở góc.
+    size_t maxSteps = (s_pathFailures >= 2) ? 1 : kAutoMoveSegmentTiles;
+    std::vector<TileCoord> path = SafeAStar::findSafePath(self, from, goal, map);
+    TileCoord next = from;
+    for (size_t i = 1; i < path.size() && i <= maxSteps; ++i) {
+        TileCoord candidate = path[i];
+        if (MAX(abs(candidate.x - from.x), abs(candidate.y - from.y)) > (int)maxSteps ||
+            !SafeAStar::hasLineOfSight(self, from, candidate, false) ||
+            !rolIsSegmentSafeFromDangerMonsters(from, candidate)) break;
+        next = candidate;
+    }
+    if (next.x == from.x && next.y == from.y) {
+        float closest = INFINITY;
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                if (dx == 0 && dy == 0) continue;
+                TileCoord candidate = { from.x + dx, from.y + dy };
+                float distance = hypotf((float)(goal.x - candidate.x), (float)(goal.y - candidate.y));
+                if (distance < closest && SafeAStar::isRawWalkable(self, candidate.x, candidate.y) &&
+                    SafeAStar::hasLineOfSight(self, from, candidate, false) &&
+                    rolIsSegmentSafeFromDangerMonsters(from, candidate)) {
+                    closest = distance;
+                    next = candidate;
+                }
+            }
         }
     }
-    s_lastThrottledFrom = from;
-    s_lastThrottledTo = validTo;
-    s_lastThrottledTime = now;
 
-    // 5. Khởi tạo sải bước tự nhiên 7..11 ô (mô phỏng tap tay người thật & gọn trong giới hạn 14 bước của SendMove server)
-    TileCoord stepTarget = validTo;
-    int curMap = getCurrentMapIndex(self);
-    std::vector<TileCoord> path = SafeAStar::findSafePath(self, from, validTo, curMap);
-    static uint32_t s_humanStrideCounter = 0;
-    s_humanStrideCounter++;
-    // Sải bước phi tuần hoàn (kết hợp hai hằng số vô tỷ φ & √2 + nhiễu ngẫu nhiên từng bước -> không bao giờ lặp lại chu kỳ bước)
-    float phiPhase = fmodf((float)s_humanStrideCounter * 0.618034f + (float)(movePersona.seed & 0x3FFu) * 0.017f, 1.0f) * 6.2831853f;
-    float rootPhase = fmodf((float)s_humanStrideCounter * 0.414213f + (float)((movePersona.seed >> 10) & 0x3FFu) * 0.013f, 1.0f) * 6.2831853f;
-    int strideWave = (int)lroundf(1.15f * sinf(phiPhase) + 0.85f * cosf(rootPhase));
-    int strideSpan = MAX(1, movePersona.preferredMaxStride - movePersona.preferredMinStride + 1);
-    int rawStride = movePersona.preferredMinStride + (int)arc4random_uniform((uint32_t)strideSpan) + strideWave;
-    if (rawStride < 5) rawStride = 5;
-    if (rawStride > 13) rawStride = 13;
-    size_t naturalMaxSteps = (g_botState == ROLBotStateFarming)
-        ? (size_t)rawStride
-        : (size_t)(7 + (int)arc4random_uniform(6));
-
-    if (path.size() >= 2) {
-        size_t bestIdx = 1;
-        size_t bestHardIdx = 0;
-        for (size_t i = 1; i < path.size() && i <= naturalMaxSteps; ++i) {
-            float d = hypotf((float)(path[i].x - from.x), (float)(path[i].y - from.y));
-            if (d > (float)naturalMaxSteps) break;
-            
-            // DỪNG LẠI NGAY khi mất tầm nhìn thẳng HOẶC cắt ngang vùng nguy hiểm của quái vượt cấp!
-            if (!SafeAStar::hasLineOfSight(self, from, path[i], false) ||
-                !rolIsSegmentSafeFromDangerMonsters(from, path[i])) {
-                break;
-            }
-            bestIdx = i;
-            if (SafeAStar::hasLineOfSight(self, from, path[i], true)) {
-                bestHardIdx = i;
-            }
-        }
-        // Ưu tiên đoạn thẳng có khoảng hở an toàn khỏi gốc cây/tường (useHardInflation=true),
-        // nhưng tại hành lang hẹp 1-2 ô (Lost Tower / Dungeon / Atlans), cho phép bo cua mượt 2-3 ô dọc path A* thay vì khựng 1 ô!
-        if (bestHardIdx >= 1) {
-            stepTarget = path[bestHardIdx];
-        } else if (bestIdx >= 2) {
-            stepTarget = path[bestIdx];
-        } else {
-            size_t cornerLook = MIN(path.size() - 1, (size_t)3);
-            stepTarget = path[cornerLook];
-        }
-        // Độ lệch cong ngẫu nhiên ±1..2 ô trên chặng dài thoáng rộng (dùng xác suất thực thụ thay vì % 3 cố định, không bao giờ đi trùng vạch ray!)
-        if (distToFinal > 8.5f && bestHardIdx >= 4 && arc4random_uniform(100) < 38) {
-            int latSign = (arc4random_uniform(100) < (movePersona.handedness > 0 ? 62u : 38u)) ? 1 : -1;
-            int latMag = (distToFinal > 16.0f && bestHardIdx >= 6 && arc4random_uniform(100) < 28) ? 2 : 1;
-            int dxStep = stepTarget.x - from.x;
-            int dyStep = stepTarget.y - from.y;
-            float lStep = hypotf((float)dxStep, (float)dyStep);
-            if (lStep > 3.5f) {
-                TileCoord curved = {
-                    stepTarget.x + (int)lroundf((-(float)dyStep / lStep) * (float)(latSign * latMag)),
-                    stepTarget.y + (int)lroundf(((float)dxStep / lStep) * (float)(latSign * latMag))
-                };
-                bool cHard = false; float cPen = 0.0f;
-                SafeAStar::evaluateTileSafety(self, curved.x, curved.y, cHard, cPen);
-                if (!cHard && SafeAStar::isRawWalkable(self, curved.x, curved.y) &&
-                    SafeAStar::hasLineOfSight(self, from, curved, true) &&
-                    rolIsSegmentSafeFromDangerMonsters(from, curved)) {
-                    stepTarget = curved;
-                }
-            }
-        }
-    } else {
-        // A* không tìm được đường tới validTo: probe các ô lân cận an toàn để thoát kẹt
-        stepTarget = from;
-        for (int r = 1; r <= 3; r++) {
-            for (int dx = -r; dx <= r; dx++) {
-                for (int dy = -r; dy <= r; dy++) {
-                    TileCoord probe = { from.x + dx, from.y + dy };
-                    if (SafeAStar::isRawWalkable(self, probe.x, probe.y) &&
-                        SafeAStar::hasLineOfSight(self, from, probe, false)) {
-                        stepTarget = probe;
-                        break;
-                    }
-                }
-                if (stepTarget.x != from.x || stepTarget.y != from.y) break;
-            }
-            if (stepTarget.x != from.x || stepTarget.y != from.y) break;
-        }
-    }
-    
-    s_currentSubTarget = stepTarget;
-    s_stepStartCoord = from;
-    s_stepStartTime = now;
-    s_lastPosForStuck = from;
-    s_lastPosChangeTime = now;
-    s_allowSendMoveStopNow = false;
-    
-    static int s_installFailCount = 0;
-    if (installPathAndSendMove(self, player, from, stepTarget.x, stepTarget.y, 0.0f)) {
-        s_lastSendMoveTime = now;
-        s_installFailCount = 0;
-    } else if (s_pktBuckets[ROLPktMove].nextAllowedAt > [NSDate timeIntervalSinceReferenceDate]) {
-        // Bị cổng chống spam SendMove hạ nhiệt — giữ nguyên trạng thái, không tính là kẹt địa hình
-        resetStepSubTarget();
-    } else {
-        s_installFailCount++;
-        resetStepSubTarget();
-        if (s_installFailCount >= 3) {
-            s_installFailCount = 0;
-            // Native pathfinder từ chối mục tiêu liên tục 3 lần: Nudge nhẹ 1 ô thoát kẹt collision box
-            for (int i = 0; i < 8; i++) {
-                static const int s_d8X[8] = { 1, -1, 0, 0, 1, -1, 1, -1 };
-                static const int s_d8Y[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
-                TileCoord nudge = { from.x + s_d8X[i], from.y + s_d8Y[i] };
-                if (SafeAStar::isRawWalkable(self, nudge.x, nudge.y)) {
-                    if (installPathAndSendMove(self, player, from, nudge.x, nudge.y, 0.0f)) {
-                        s_lastSendMoveTime = now;
-                        break;
-                    }
-                }
-            }
-        }
+    s_nextAutoMoveAt = now + kAutoMoveOrderGap;
+    if (next.x == from.x && next.y == from.y) return;
+    AutoMoveResult result = installPathAndSendMove(self, player, from, next);
+    if (result == AutoMoveResult::Started) {
+        s_pathFailures = 0;
+        s_autoMoveInFlight = true;
+        s_autoMovePlayer = player;
+        s_autoMoveMap = map;
+        s_autoMoveLastTile = from;
+        s_autoMoveLastProgress = now;
+        s_autoMoveSettledAt = 0;
+    } else if (result == AutoMoveResult::NoPath) {
+        s_pathFailures = (s_pathFailures + 1) % 3;
     }
 }
 
@@ -22485,6 +22313,31 @@ static bool runNativeHelperAtPatrolSpot(void *self, void *player) {
     return (g_offset_pendingPickup && *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) >= 0) ||
            (g_offset_helperTarget && *(int32_t *)((uintptr_t)self + g_offset_helperTarget) >= 0) ||
            (player && PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
+}
+
+static bool hasMonsterInNativeAttackRange(void *self, ROLSettings *cfg) {
+    float range = GameBootstrap_get_AttackRange ? GameBootstrap_get_AttackRange(self) : 0.0f;
+    if (!isfinite(range) || range <= 0.0f) {
+        range = isHeroUsingBow(self) ? 5.65f : (isHeroDarkKnightClass(cfg) ? 2.2f : 4.5f);
+    }
+    return scanMonstersNearHero(self, cfg.currentCoord, range, NULL, NULL, true) > 0;
+}
+
+static bool waitForCombatBeforeMoving(void *self, void *player, ROLSettings *cfg) {
+    ensureHelperRunning(self);
+    bool attacking = player && PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player);
+    bool pickingUp = isHelperActive(self) && g_offset_pendingPickup &&
+                    *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) >= 0;
+    if (!attacking && !pickingUp && !hasMonsterInNativeAttackRange(self, cfg)) return false;
+
+    if (s_autoMoveInFlight) {
+        if (isPlayerWalking(player)) haltAutoWalk(self, player);
+        resetStepSubTarget();
+        s_nextAutoMoveAt = fmax(s_nextAutoMoveAt, CACurrentMediaTime() + kAutoMoveSettleTime);
+    }
+    releaseVirtualJoystick(self);
+    g_statusText = @"MU Helper đang dọn quái trong tầm đánh hoặc nhặt đồ.";
+    return true;
 }
 
 static void ensureHelperStoppedKeepTarget(void *self) {
@@ -32614,7 +32467,8 @@ static void hook_GameBootstrap_Update(void *self) {
                 bool isPlrAtk = (plr && PlayerController_get_IsAttacking) ? PlayerController_get_IsAttacking(plr) : false;
                 bool helperPicking = g_offset_pendingPickup && isHelperActive(self) &&
                     *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) >= 0;
-                if (nearAtk > 0 || nearMon > 0 || curAim >= 0 || isPlrAtk || s_cachedMonstersNear > 0 || s_cachedAttackersNear > 0 || isHeroActivelyTakingDamage() || helperPicking) {
+                if (nearAtk > 0 || nearMon > 0 || curAim >= 0 || isPlrAtk || s_cachedMonstersNear > 0 || s_cachedAttackersNear > 0 ||
+                    isHeroActivelyTakingDamage() || helperPicking || hasMonsterInNativeAttackRange(self, cfg)) {
                     inCombatStationary = true;
                 }
             } @catch (id ex) {}
@@ -32700,6 +32554,9 @@ run_main_fsm:
             if (s_cachedMonstersNear > 0 || s_cachedAttackersNear > 0) {
                 inTownSafe = false;
             }
+            if (!returningToStationaryTile && !s_manualGotoActive && !inSafeZone && !inTownSafe &&
+                waitForCombatBeforeMoving(self, player, cfg)) break;
+
             if (!s_manualGotoActive && cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
                 // Tính cổng Warp gần nhất với các điểm ghim & ưu tiên điểm ghim gần cổng Warp nhất (hoặc gần nhân vật nhất nếu đã ở trên cùng map!)
                 int bestRouteMoveIdx = targetMoveIdx;
@@ -32812,6 +32669,7 @@ run_main_fsm:
             // 2. Đã ở đúng map bãi train: kiểm tra khoảng cách tới bãi
             int arriveDist = returningToStationaryTile ? 0 : ((cfg.combatMode == 0) ? 2 : 3);
             if (distToSpot <= arriveDist && (!inTownSafe || targetInTown)) {
+                if (waitForAutoMove(self, player, cfg.currentCoord)) break;
                 releaseVirtualJoystick(self);
                 if (player && PlayerController_Halt) PlayerController_Halt(player);
                 if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
@@ -32967,6 +32825,7 @@ run_main_fsm:
             
             // Nhân vật PHẢI chạy hết hành lang tới bãi quái cấp cao mục tiêu (distToFinalDest <= arriveEuclid)
             if (samePhysicalMap && (!inTownSafe || targetInTown) && distToFinalDest <= arriveEuclid) {
+                if (waitForAutoMove(self, player, cfg.currentCoord)) break;
                 // ĐÃ Ở TẠI BÃI TRAIN HOẶC BẮT GẶP QUÁI NGOÀI LÀNG! Chuyển ngay sang trạng thái Farming!
                 g_corridorStepIdx = -1;
                 g_botState = ROLBotStateFarming;
@@ -33182,44 +33041,6 @@ run_main_fsm:
                 break;
             }
             
-            // ƯU TIÊN ĐÁNH HẾT QUÁI TRÊN ĐƯỜNG ĐI RỒI MỚI DI CHUYỂN TIẾP:
-            // Khi đi ngoài thành (không phải lệnh Goto thủ công):
-            // 1. Nếu MU Helper đang đánh quái hoặc nhặt đồ -> DỪNG bước để đánh/nhặt xong hoàn toàn mới đi tiếp (không bỏ dở giữa chừng!)
-            // 2. Nếu phát hiện quái sống thoáng tầm nhìn (LOS) trong <= 6.0 ô -> dừng bước ngay cho MU Helper gốc khóa mục tiêu và tiêu diệt hết (chống kẹt sau 2.2s nếu quái không đánh được).
-            static NSTimeInterval s_navWaitMobEngageSince = 0;
-            static NSTimeInterval s_navBypassMobWaitUntil = 0;
-            if (!returningToStationaryTile && !s_manualGotoActive) {
-                ensureHelperRunning(self);
-            }
-            bool navHelperBusy = (!returningToStationaryTile && !s_manualGotoActive && !inTownSafe && runNativeHelperAtPatrolSpot(self, player));
-            if (navHelperBusy) {
-                s_navWaitMobEngageSince = 0;
-                s_navBypassMobWaitUntil = 0;
-                s_navCoordChangeTime = now;
-                releaseVirtualJoystick(self);
-                g_statusText = @"⚔️ Đang dọn quái / nhặt đồ trên đường đi...";
-                break;
-            }
-            if (!returningToStationaryTile && !s_manualGotoActive && !inTownSafe && now >= s_navBypassMobWaitUntil) {
-                int roadMobKey = -1;
-                TileCoord roadMobCoord = { 0, 0 };
-                int roadMobs = scanMonstersNearHero(self, cfg.currentCoord, 6.0f, &roadMobKey, &roadMobCoord);
-                if (roadMobs > 0 && roadMobKey >= 0 && SafeAStar::hasLineOfSight(self, cfg.currentCoord, roadMobCoord, false)) {
-                    if (s_navWaitMobEngageSince <= 0) s_navWaitMobEngageSince = now;
-                    if (now - s_navWaitMobEngageSince < 2.2) {
-                        s_navCoordChangeTime = now;
-                        releaseVirtualJoystick(self);
-                        if (player && PlayerController_Halt) PlayerController_Halt(player);
-                        g_statusText = [NSString stringWithFormat:@"⚔️ Gặp %d quái trên đường -> Dừng đánh sạch trước khi đi...", roadMobs];
-                        break;
-                    } else {
-                        s_navWaitMobEngageSince = 0;
-                        s_navBypassMobWaitUntil = now + 2.5;
-                    }
-                } else {
-                    s_navWaitMobEngageSince = 0;
-                }
-            }
             g_statusText = (s_denseRouteCount > 0 && g_corridorStepIdx >= 0 && g_corridorStepIdx <= s_bestDestWpIdx)
                 ? [NSString stringWithFormat:@"Hành lang ngắn [%d/%d]: (%d, %d)...", g_corridorStepIdx, s_bestDestWpIdx, targetWp.x, targetWp.y]
                 : [NSString stringWithFormat:@"Tiến vào bãi train (%d, %d)...", targetWp.x, targetWp.y];
@@ -33292,16 +33113,20 @@ run_main_fsm:
             }
             
             syncNativeHelperParty(self);
+            s_desyncUnityNow = now;
+            rolResetDesyncGuardForMap(curMapForFarm);
+            if (!inSafeZone && !inTownSafeForFarm && waitForCombatBeforeMoving(self, player, cfg)) {
+                s_humanProgressTime = now;
+                break;
+            }
 
             // ==============================================================================
             // XỬ LÝ QUÁI LAG HIỂN THỊ (DESYNC GUARD - CHẠY AN TOÀN TRÊN LUỒNG UNITY):
             // 1. Đủ 10 lần skill không chết -> Bỏ qua 20s & đổi ngay sang quái khác gần đó
             // 2. Đủ 6 lần skill chưa chết -> Dịch 3-4 ô để nhử quái đuổi theo đồng bộ vị trí, rồi quay lại giết!
             // ==============================================================================
-            s_desyncUnityNow = now;
             try {
                 @try {
-                    rolResetDesyncGuardForMap(curMapForFarm);
                     rolTickDesyncGuardOnUnityThread(self, cfg.currentCoord, now);
                     if (s_desyncNeedTargetSwitch) {
                         s_desyncNeedTargetSwitch = false;
@@ -33549,11 +33374,6 @@ run_main_fsm:
                     break;
                 }
 
-                if (runNativeHelperAtPatrolSpot(self, player)) {
-                    g_statusText = @"MU Helper đang đánh hoặc nhặt đồ.";
-                    break;
-                }
-
                 if (distFromCenter > (float)radius + 1.2f) {
                     stepTowardsTarget(self, cfg.currentCoord, cfg.targetSpot);
                     g_statusText = [NSString stringWithFormat:@"Đang lùi về tâm bãi (%.1f > %d ô)...", distFromCenter, radius];
@@ -33697,7 +33517,6 @@ run_main_fsm:
                 }
 
                 bool isLowLvlLorDkSweep = (curMapSweep == 0 && !isHeroUsingBow(self) && cfg.heroLevel > 0 && cfg.heroLevel < 25);
-                bool cruisingForward = (isFastMazeSweep && now < s_mazeForwardCruiseUntil);
 
                 // ==============================================================================
                 // TRINH SÁT & KHÓA BÃI VIP (10-15 PHÚT) CHO CÁC MAP TRUNG/CAO (Lv >= 35: DEVIAS 3/4, ATLANS 1-3, TARKAN, AIDA, ICARUS)
@@ -33806,7 +33625,6 @@ run_main_fsm:
                 }
 
                 // Khi đang ở giai đoạn trinh sát (chưa khóa): chấm điểm từng trạm & chuyển nhanh nếu đông người / hết quái!
-                bool scoutJustSkipped = false;
                 if (eligibleForSpotScout && !s_scoutLocked) {
                     int wIdx = s_patrolStationIdx % numWps;
                     float distCurWp = hypotf((float)(cfg.currentCoord.x - s_humanActiveTarget.x), (float)(cfg.currentCoord.y - s_humanActiveTarget.y));
@@ -33847,7 +33665,6 @@ run_main_fsm:
                                 s_humanActiveTarget = pickSafeJitterTile(nxtSkip, 2);
                                 s_scoutTrackWpIdx = -1;
                                 s_scoutWpCompSince = 0;
-                                scoutJustSkipped = true;
                                 ROL_Log(@"[ROLAuto SpotScout] ⏭️ Bỏ trạm #%d (%s) -> Sang trạm #%d (%d,%d)",
                                         wIdx + 1, skipCrowded ? "đông người >=8s" : (skipEmpty ? "trống quái >=14s" : "thưa quái >=32s"),
                                         (s_patrolStationIdx % numWps) + 1, s_humanActiveTarget.x, s_humanActiveTarget.y);
@@ -33883,46 +33700,6 @@ run_main_fsm:
                             // Chưa tìm thấy bãi nào đủ dày -> gia hạn trinh sát thêm 3 phút
                             s_scoutStartedAt = now - s_scoutDurationSec + 180.0;
                         }
-                    }
-                }
-
-                static NSTimeInterval s_patrolWaitMobEngageSince = 0;
-                static NSTimeInterval s_patrolBypassMobWaitUntil = 0;
-                if (!cruisingForward && !scoutJustSkipped && runNativeHelperAtPatrolSpot(self, player)) {
-                    s_humanProgressTime = now;
-                    s_patrolWaitMobEngageSince = 0;
-                    s_patrolBypassMobWaitUntil = 0;
-                    releaseVirtualJoystick(self);
-                    if (eligibleForSpotScout && !s_scoutLocked) {
-                        int remMin = MAX(1, (int)ceil((s_scoutDurationSec - (now - s_scoutStartedAt)) / 60.0));
-                        g_statusText = [NSString stringWithFormat:@"🔭 Trinh sát [%d/%d] (khóa sau ~%dp) | Quái: %d", s_patrolStationIdx + 1, numWps, remMin, liveMobsNear8];
-                    } else {
-                        g_statusText = [NSString stringWithFormat:@"⚔️ Đang dọn quái tại trạm [%d/%d]", s_patrolStationIdx + 1, numWps];
-                    }
-                    break;
-                }
-
-                // ƯU TIÊN ĐÁNH HẾT QUÁI RỒI MỚI DI CHUYỂN & GẶP QUÁI TRÊN ĐƯỜNG ĐÁNH LUÔN:
-                // Khi quái vừa chết (_helperTarget mới về -1) hoặc trên đường đi tới trạm tiếp theo bắt gặp quái sống thoáng tầm nhìn (LOS) trong <= 6.2 ô:
-                // Dừng bước ngay để MU Helper gốc khóa mục tiêu và đánh sạch đàn quái trước khi đi tiếp (chống kẹt sau 2.2s nếu quái bị chắn góc/không đánh được).
-                if (!cruisingForward && !scoutJustSkipped && now >= s_patrolBypassMobWaitUntil) {
-                    int patMobKey = -1;
-                    TileCoord patMobCoord = { 0, 0 };
-                    int patMobsNear = scanMonstersNearHero(self, cfg.currentCoord, 6.2f, &patMobKey, &patMobCoord);
-                    if (patMobsNear > 0 && patMobKey >= 0 && SafeAStar::hasLineOfSight(self, cfg.currentCoord, patMobCoord, false)) {
-                        if (s_patrolWaitMobEngageSince <= 0) s_patrolWaitMobEngageSince = now;
-                        if (now - s_patrolWaitMobEngageSince < 2.2) {
-                            s_humanProgressTime = now;
-                            releaseVirtualJoystick(self);
-                            if (player && PlayerController_Halt) PlayerController_Halt(player);
-                            g_statusText = [NSString stringWithFormat:@"⚔️ Dọn nốt %d quái trước khi sang trạm [%d/%d]...", patMobsNear, s_patrolStationIdx + 1, numWps];
-                            break;
-                        } else {
-                            s_patrolWaitMobEngageSince = 0;
-                            s_patrolBypassMobWaitUntil = now + 2.5;
-                        }
-                    } else {
-                        s_patrolWaitMobEngageSince = 0;
                     }
                 }
 
@@ -34014,6 +33791,7 @@ run_main_fsm:
                 }
                 bool strangerOnStation = (nearbyStranger != nil && (nearbyCompCount >= 2 || nearbyIsFriendlyFarmer || distToTarget <= 5.5f || s_cachedMonstersNear <= 1));
                 if (distToTarget <= s_patrolArriveRadius || strangerOnStation) {
+                    if (waitForAutoMove(self, player, cfg.currentCoord)) break;
                     if (strangerOnStation) {
                         s_lastCrowdSkipTime = now;
                         s_crowdFirstSeenAt = 0;
@@ -34343,9 +34121,15 @@ run_main_fsm:
             if (s_goingToNpcStartAt <= 0 || (now - s_goingToNpcStartAt > 300.0)) {
                 s_goingToNpcStartAt = now;
             }
-            // HARD WATCHDOG 35s: Tuyệt đối không để nhân vật đi lòng vòng ở Noria/Lorencia quá 35s mà không lên bãi farm!
-            if (now - s_goingToNpcStartAt >= 35.0) {
-                ROL_Log(@"[ROLAuto Nav Watchdog] ⚠️ Quá 35s chưa tiếp cận được NPC tiếp tế (map=%d, coord=%d,%d) -> Hủy kẹt, lên thẳng bãi farm [%@]!",
+            static NSTimeInterval s_npcApproachStuckSince = 0;
+            static TileCoord s_npcApproachLastCoord = { -1, -1 };
+            if (s_npcApproachStuckSince < s_goingToNpcStartAt ||
+                cfg.currentCoord.x != s_npcApproachLastCoord.x || cfg.currentCoord.y != s_npcApproachLastCoord.y) {
+                s_npcApproachLastCoord = cfg.currentCoord;
+                s_npcApproachStuckSince = now;
+            }
+            if (now - s_npcApproachStuckSince >= 35.0 || now - s_goingToNpcStartAt >= 120.0) {
+                ROL_Log(@"[ROLAuto Nav Watchdog] Hết thời gian tiếp cận NPC tiếp tế (map=%d, coord=%d,%d). Đang quay lại bãi [%@].",
                         getCurrentMapIndex(self), cfg.currentCoord.x, cfg.currentCoord.y, cfg.targetMapName ?: @"Farm");
                 s_goingToNpcStartAt = 0;
                 s_lastSupplyRestockTime = now;
@@ -34430,15 +34214,10 @@ run_main_fsm:
             }
 
             float distToSupplyNpc = hypotf((float)(cfg.currentCoord.x - supplyCoord.x), (float)(cfg.currentCoord.y - supplyCoord.y));
-            static NSTimeInterval s_npcApproachStuckSince = 0;
-            static TileCoord s_npcApproachLastCoord = { -1, -1 };
-            if (cfg.currentCoord.x != s_npcApproachLastCoord.x || cfg.currentCoord.y != s_npcApproachLastCoord.y) {
-                s_npcApproachLastCoord = cfg.currentCoord;
-                s_npcApproachStuckSince = now;
-            }
             bool stuckNearSupplyNpc = (distToSupplyNpc <= 4.0f && s_npcApproachStuckSince > 0 && (now - s_npcApproachStuckSince >= 2.5));
             
             if (distToSupplyNpc <= 3.3f || stuckNearSupplyNpc) {
+                if (waitForAutoMove(self, player, cfg.currentCoord)) break;
                 releaseVirtualJoystick(self);
                 if (player && PlayerController_Halt) PlayerController_Halt(player);
                 if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
@@ -35408,6 +35187,7 @@ run_main_fsm:
             gearNpcStand = SafeAStar::snapToWalkable(self, gearNpcStand);
             float distToGearNpc = hypotf((float)(cfg.currentCoord.x - gearNpcCoord.x), (float)(cfg.currentCoord.y - gearNpcCoord.y));
             if (distToGearNpc <= 2.6f) {
+                if (waitForAutoMove(self, player, cfg.currentCoord)) break;
                 releaseVirtualJoystick(self);
                 if (player && PlayerController_Halt) PlayerController_Halt(player);
                 if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
