@@ -22050,9 +22050,9 @@ static void checkDesyncAndRecover(void *self, ROLSettings *cfg, NSTimeInterval n
     syncServerPosition(self, cfg.currentCoord, cfg.currentCoord);
 }
 
-static constexpr int kAutoMoveSegmentTiles = 4;
-static constexpr CFTimeInterval kAutoMoveOrderGap = 1.2;
-static constexpr CFTimeInterval kAutoMoveSettleTime = 0.45;
+static constexpr int kAutoMoveSegmentTiles = 12;
+static constexpr int kAutoMoveMaxPathSteps = 14;
+static constexpr CFTimeInterval kAutoMoveRetryDelay = 0.35;
 static constexpr CFTimeInterval kAutoMoveStallTime = 2.3;
 
 static bool s_autoMoveInFlight = false;
@@ -22060,12 +22060,10 @@ static void *s_autoMovePlayer = NULL;
 static int s_autoMoveMap = -1;
 static TileCoord s_autoMoveLastTile = { -1, -1 };
 static CFTimeInterval s_autoMoveLastProgress = 0;
-static CFTimeInterval s_autoMoveSettledAt = 0;
 static CFTimeInterval s_nextAutoMoveAt = 0;
 
 static void resetStepSubTarget() {
     s_autoMoveInFlight = false;
-    s_autoMoveSettledAt = 0;
 }
 
 static bool isPlayerWalking(void *player) {
@@ -22090,18 +22088,16 @@ static bool waitForAutoMove(void *self, void *player, TileCoord tile) {
     if (tile.x != s_autoMoveLastTile.x || tile.y != s_autoMoveLastTile.y) {
         s_autoMoveLastTile = tile;
         s_autoMoveLastProgress = now;
-        s_autoMoveSettledAt = 0;
     }
     if (isPlayerWalking(player)) {
-        s_autoMoveSettledAt = 0;
         if (now - s_autoMoveLastProgress >= kAutoMoveStallTime) {
             haltAutoWalk(self, player);
             s_autoMoveLastProgress = now;
         }
         return true;
     }
-    if (s_autoMoveSettledAt == 0) s_autoMoveSettledAt = now + kAutoMoveSettleTime;
-    if (now < s_autoMoveSettledAt) return true;
+    // Cho engine thời gian bắt đầu bước đầu tiên của đường vừa cài.
+    if (now < s_nextAutoMoveAt) return true;
 
     resetStepSubTarget();
     return false;
@@ -22131,7 +22127,7 @@ static AutoMoveResult installPathAndSendMove(void *self, void *player, TileCoord
     TileCoord pathStart = *(TileCoord *)((uintptr_t)player + g_offset_pc_lastFromTile);
     void *dirs = *(void **)((uintptr_t)player + g_offset_pc_lastDirs);
     int steps = dirs ? *(int32_t *)((uintptr_t)dirs + 0x18) : 0;
-    if (pathStart.x != from.x || pathStart.y != from.y || steps < 1 || steps > kAutoMoveSegmentTiles) {
+    if (pathStart.x != from.x || pathStart.y != from.y || steps < 1 || steps > kAutoMoveMaxPathSteps) {
         haltAutoWalk(self, player);
         return AutoMoveResult::NoPath;
     }
@@ -22151,9 +22147,11 @@ static AutoMoveResult installPathAndSendMove(void *self, void *player, TileCoord
 }
 
 static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
-    if (!self || from.x <= 0 || from.y <= 0 || to.x <= 0 || to.y <= 0) return;
+    if (!self || to.x <= 0 || to.y <= 0) return;
     void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(self) : NULL;
     if (!player || (g_offset_cLife && *(int *)((uintptr_t)self + g_offset_cLife) <= 0)) return;
+    from = getHeroCurrentCoord(self);
+    if (from.x <= 0 || from.y <= 0) return;
     if (waitForAutoMove(self, player, from) || isPlayerWalking(player)) return;
 
     int map = getCurrentMapIndex(self);
@@ -22205,7 +22203,7 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
         }
     }
 
-    s_nextAutoMoveAt = now + kAutoMoveOrderGap;
+    s_nextAutoMoveAt = now + kAutoMoveRetryDelay;
     if (next.x == from.x && next.y == from.y) return;
     AutoMoveResult result = installPathAndSendMove(self, player, from, next);
     if (result == AutoMoveResult::Started) {
@@ -22215,7 +22213,6 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
         s_autoMoveMap = map;
         s_autoMoveLastTile = from;
         s_autoMoveLastProgress = now;
-        s_autoMoveSettledAt = 0;
     } else if (result == AutoMoveResult::NoPath) {
         s_pathFailures = (s_pathFailures + 1) % 3;
     }
@@ -22333,7 +22330,7 @@ static bool waitForCombatBeforeMoving(void *self, void *player, ROLSettings *cfg
     if (s_autoMoveInFlight) {
         if (isPlayerWalking(player)) haltAutoWalk(self, player);
         resetStepSubTarget();
-        s_nextAutoMoveAt = fmax(s_nextAutoMoveAt, CACurrentMediaTime() + kAutoMoveSettleTime);
+        s_nextAutoMoveAt = fmax(s_nextAutoMoveAt, CACurrentMediaTime() + kAutoMoveRetryDelay);
     }
     releaseVirtualJoystick(self);
     g_statusText = @"MU Helper đang dọn quái trong tầm đánh hoặc nhặt đồ.";
@@ -33439,6 +33436,12 @@ run_main_fsm:
                 }
                 if (s_patrolStationIdx >= numWps) s_patrolStationIdx = numWps - 1;
                 if (s_patrolStationIdx < 0) s_patrolStationIdx = 0;
+                if (waitForAutoMove(self, player, cfg.currentCoord)) {
+                    s_humanProgressTime = now;
+                    break;
+                }
+                bool pinnedPatrol = cfg.selectedLevelPreset < 0 &&
+                                    (!cfg.autoSelectRouteByLevel || cfg.activeSavedRouteId.length == 0);
 
                 // 1. TÍNH TOÁN VÙNG BAO BÃI QUÁI (BOUNDING BOX CHO WIDE ROAMING)
                 int bMinX = 9999, bMaxX = -9999, bMinY = 9999, bMaxY = -9999;
@@ -33540,7 +33543,7 @@ run_main_fsm:
                 static NSTimeInterval s_scoutWpCompSince = 0;
                 static NSTimeInterval s_stationLastMobSeenAt = 0;
 
-                bool eligibleForSpotScout = (!isFastMazeSweep && numWps >= 3 && cfg.heroLevel >= 35 &&
+                bool eligibleForSpotScout = (!pinnedPatrol && !isFastMazeSweep && numWps >= 3 && cfg.heroLevel >= 35 &&
                                              (curMapSweep == 7 || curMapSweep == 8 || curMapSweep == 10 || curMapSweep == 33 ||
                                               (curMapSweep == 2 && (bMaxY >= 120 || [cfg.targetMapName containsString:@"3"] || [cfg.targetMapName containsString:@"4"]))));
                 NSString *curRouteSig = [NSString stringWithFormat:@"%d|%@|%d", curMapSweep, cfg.activeSavedRouteId ?: @"", numWps];
@@ -33791,7 +33794,6 @@ run_main_fsm:
                 }
                 bool strangerOnStation = (nearbyStranger != nil && (nearbyCompCount >= 2 || nearbyIsFriendlyFarmer || distToTarget <= 5.5f || s_cachedMonstersNear <= 1));
                 if (distToTarget <= s_patrolArriveRadius || strangerOnStation) {
-                    if (waitForAutoMove(self, player, cfg.currentCoord)) break;
                     if (strangerOnStation) {
                         s_lastCrowdSkipTime = now;
                         s_crowdFirstSeenAt = 0;
@@ -33931,7 +33933,7 @@ run_main_fsm:
                     advancePatrolStationIndex(cfg, numWps);
                     TileCoord nextWp;
                     [wpsSnap[s_patrolStationIdx % numWps] getValue:&nextWp];
-                    if (!isFastMazeSweep) {
+                    if (!pinnedPatrol && !isFastMazeSweep) {
                         // Ngoài map thoáng: đôi khi ghé trực tiếp hotspot đông quái ở gần trạm
                         int curMHot = getCurrentMapIndex(self);
                         for (int h = 0; h < s_learnedHotspotCount; h++) {
