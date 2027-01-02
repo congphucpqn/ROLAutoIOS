@@ -993,6 +993,7 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
 @property (nonatomic, assign) BOOL heroOnThisMap;
 @property (nonatomic, copy) void (^onPinsChanged)(NSString *lastActionMsg);
 - (void)reloadMapData;
+- (void)addPinAtTile:(TileCoord)tile;
 @end
 
 @implementation ROLRouteMapCanvasView
@@ -1119,12 +1120,15 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     }
 
     TileCoord rawTile = [self viewPointToTile:pt];
-    TileCoord finalTile = [self snapTileToWalkGrid:rawTile];
-    [self.pins addObject:@{ @"x": @(finalTile.x), @"y": @(finalTile.y) }];
+    [self addPinAtTile:[self snapTileToWalkGrid:rawTile]];
+}
+
+- (void)addPinAtTile:(TileCoord)tile {
+    [self.pins addObject:@{ @"x": @(tile.x), @"y": @(tile.y) }];
     [self setNeedsDisplay];
     if (self.onPinsChanged) {
         self.onPinsChanged([NSString stringWithFormat:@"📌 Đã ghim #%lu: (%d, %d)",
-                            (unsigned long)self.pins.count, finalTile.x, finalTile.y]);
+                            (unsigned long)self.pins.count, tile.x, tile.y]);
     }
 }
 
@@ -1355,6 +1359,16 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
 // ==============================================================================
 // MODAL MỞ BẢN ĐỒ & GHIM ĐIỂM LỘ TRÌNH (ROLRouteMapPickerView)
 // ==============================================================================
+static bool rolParseRouteCoordinate(NSString *text, int *value) {
+    NSString *digits = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSCharacterSet *nonDigits = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet];
+    if (digits.length == 0 || [digits rangeOfCharacterFromSet:nonDigits].location != NSNotFound) return false;
+    NSInteger coordinate = digits.integerValue;
+    if (coordinate < 1 || coordinate > 255) return false;
+    *value = (int)coordinate;
+    return true;
+}
+
 @interface ROLRouteMapPickerView : UIView
 @property (nonatomic, assign) int mapId;
 @property (nonatomic, assign) int minLevel;
@@ -1364,6 +1378,8 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
 @property (nonatomic, strong) UILabel *lblWarpInfo;
 @property (nonatomic, strong) UILabel *lblLastAction;
 @property (nonatomic, strong) UITextView *tvPins;
+@property (nonatomic, strong) UITextField *coordinateXField;
+@property (nonatomic, strong) UITextField *coordinateYField;
 @property (nonatomic, copy) void (^onSavePins)(NSArray<NSDictionary *> *savedPins);
 + (void)presentForMapId:(int)mapId
                minLevel:(int)minLv
@@ -1459,6 +1475,37 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     [card addSubview:_lblLastAction];
     y += 18;
 
+    CGFloat coordinateWidth = floor((swIn - 64.0) / 2.0);
+    NSArray<NSString *> *axes = @[@"X", @"Y"];
+    NSArray<UITextField *> *fields = @[[[UITextField alloc] init], [[UITextField alloc] init]];
+    for (NSUInteger i = 0; i < fields.count; i++) {
+        UITextField *field = fields[i];
+        field.frame = CGRectMake(sx + i * (coordinateWidth + 4.0), y, coordinateWidth, 28.0);
+        field.borderStyle = UITextBorderStyleRoundedRect;
+        field.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        field.textColor = [UIColor blackColor];
+        field.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightMedium];
+        field.textAlignment = NSTextAlignmentCenter;
+        field.keyboardType = UIKeyboardTypeNumberPad;
+        field.accessibilityLabel = [@"Tọa độ " stringByAppendingString:axes[i]];
+        field.placeholder = axes[i];
+        [card addSubview:field];
+    }
+    _coordinateXField = fields[0];
+    _coordinateYField = fields[1];
+
+    UIButton *btnAddCoordinate = [UIButton buttonWithType:UIButtonTypeSystem];
+    CGFloat addX = CGRectGetMaxX(_coordinateYField.frame) + 4.0;
+    btnAddCoordinate.frame = CGRectMake(addX, y, sx + swIn - addX, 28.0);
+    btnAddCoordinate.backgroundColor = [UIColor colorWithRed:0.12 green:0.45 blue:0.90 alpha:1.0];
+    btnAddCoordinate.layer.cornerRadius = 5.0;
+    btnAddCoordinate.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
+    [btnAddCoordinate setTitle:@"Thêm điểm" forState:UIControlStateNormal];
+    [btnAddCoordinate setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [btnAddCoordinate addTarget:self action:@selector(addManualCoordinateTapped) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:btnAddCoordinate];
+    y += 34.0;
+
     CGFloat btnAreaH = 112.0;
     CGFloat tvH = MAX(42.0, cardH - y - btnAreaH - 10.0);
     _tvPins = [[UITextView alloc] initWithFrame:CGRectMake(sx, y, swIn, tvH)];
@@ -1548,7 +1595,7 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
                          gateName ?: rolRouteMapBaseName(self.mapId), gatePt.x, gatePt.y, (unsigned long)_canvas.pins.count];
 
     if (_canvas.pins.count == 0) {
-        _tvPins.text = @"Chưa ghim điểm nào.\nChạm lên bản đồ bên trái để ghim tọa độ (X, Y) muốn nhân vật di chuyển tới!";
+        _tvPins.text = @"Chưa ghim điểm nào.\nChạm bản đồ hoặc nhập X và Y để thêm điểm.";
     } else {
         NSMutableString *ms = [NSMutableString string];
         for (NSUInteger i = 0; i < _canvas.pins.count; i++) {
@@ -1558,6 +1605,25 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         }
         _tvPins.text = ms;
     }
+}
+
+- (void)addManualCoordinateTapped {
+    TileCoord tile = { 0, 0 };
+    if (!rolParseRouteCoordinate(_coordinateXField.text, &tile.x)) {
+        _lblLastAction.text = @"Nhập X là số nguyên từ 1 đến 255.";
+        [_coordinateXField becomeFirstResponder];
+        return;
+    }
+    if (!rolParseRouteCoordinate(_coordinateYField.text, &tile.y)) {
+        _lblLastAction.text = @"Nhập Y là số nguyên từ 1 đến 255.";
+        [_coordinateYField becomeFirstResponder];
+        return;
+    }
+
+    [_canvas addPinAtTile:tile];
+    _coordinateXField.text = @"";
+    _coordinateYField.text = @"";
+    [self endEditing:YES];
 }
 
 - (void)pinCurrentPosTapped {

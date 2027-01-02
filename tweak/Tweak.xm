@@ -8131,15 +8131,9 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
                     (int)g_isLegacyLowRamDevice);
         }
 
-        // 2. Khi tạm dừng Auto (!cfg.isBotRunning): trả ngay về 60 FPS để thao tác tay (Warp, nhặt đồ, di chuyển) mượt như game gốc;
-        //    khi bật Auto: giữ mức FPS tiết kiệm ổn định (12 FPS khi khiên Zero-3D-GPU đang bật trên 2GB/A9, 16 FPS khi màn sáng trên 2GB/A9, 30 FPS trên máy >=3GB).
+        // Giữ 60 FPS khi màn hình đang hiển thị game. Tiết kiệm pin gốc tự quản lý FPS khi hoạt động.
         if (!bsOn && UnityApplication_set_targetFrameRate) {
-            static int s_lastAppliedFps = -1;
-            int targetFps = (!cfg.isBotRunning) ? 60 : (g_isLegacyLowRamDevice ? (g_a9Zero3dGpuActive ? 12 : 16) : 30);
-            if (s_lastAppliedFps != targetFps) {
-                s_lastAppliedFps = targetFps;
-                UnityApplication_set_targetFrameRate(targetFps);
-            }
+            UnityApplication_set_targetFrameRate(60);
         }
     } @catch (id ex) {}
 }
