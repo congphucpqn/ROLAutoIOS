@@ -17155,51 +17155,6 @@ static void *telemetry_server_worker(void *arg) {
                 msg = [NSString stringWithFormat:@"Đã cập nhật %lu nhân vật cùng farm (không coi là người lạ tranh bãi)", (unsigned long)n];
                 extraRespData[@"friendly_roster_sig"] = getFriendlyRosterSigForStatus();
                 ROL_Log(@"[ROLCluster] 🤝 Friendly roster: %lu tên", (unsigned long)n);
-            } else if ([action isEqualToString:@"dump_decrypted_binary"]) {
-                NSString *execPath = [[NSBundle mainBundle] executablePath];
-                NSData *fileData = [NSData dataWithContentsOfFile:execPath];
-                if (fileData) {
-                    NSMutableData *data = [fileData mutableCopy];
-                    const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(0);
-                    uint8_t *bytes = (uint8_t *)[data mutableBytes];
-                    struct mach_header_64 *fileHdr = (struct mach_header_64 *)bytes;
-                    uint8_t *cur = bytes + sizeof(struct mach_header_64);
-                    bool dumped = false;
-                    for (uint32_t i = 0; i < fileHdr->ncmds; i++) {
-                        struct load_command *cmd = (struct load_command *)cur;
-                        if (cmd->cmd == LC_ENCRYPTION_INFO_64) {
-                            struct encryption_info_command_64 *enc = (struct encryption_info_command_64 *)cur;
-                            if (enc->cryptid != 0 && enc->cryptoff > 0 && enc->cryptsize > 0) {
-                                const uint8_t *decryptedMem = (const uint8_t *)header + enc->cryptoff;
-                                memcpy(bytes + enc->cryptoff, decryptedMem, enc->cryptsize);
-                                enc->cryptid = 0;
-                                dumped = true;
-                                ROL_Log(@"[ROL Dump] Successfully decrypted %u bytes at offset %u from running process RAM!", enc->cryptsize, enc->cryptoff);
-                            }
-                        }
-                        cur += cmd->cmdsize;
-                    }
-                    if (dumped) {
-                        NSString *outPath = @"/var/jb/var/mobile/RealmofLegends_decrypted";
-                        BOOL written = [data writeToFile:outPath atomically:YES];
-                        if (written) {
-                            success = YES;
-                            msg = [NSString stringWithFormat:@"Đã dump decrypted binary thành công ra %@", outPath];
-                        } else {
-                            // Thử đường dẫn không có /var/jb
-                            outPath = @"/tmp/RealmofLegends_decrypted";
-                            [data writeToFile:outPath atomically:YES];
-                            success = YES;
-                            msg = [NSString stringWithFormat:@"Đã dump decrypted binary thành công ra %@", outPath];
-                        }
-                    } else {
-                        success = NO;
-                        msg = @"Binary không có mã hóa FairPlay (cryptid == 0)";
-                    }
-                } else {
-                    success = NO;
-                    msg = @"Không thể đọc file thực thi của game";
-                }
             } else {
                 success = NO;
                 msg = [NSString stringWithFormat:@"Lệnh không hợp lệ: '%@'", action];
@@ -21204,6 +21159,21 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
     float minH = getOctileHeuristic(start.x, start.y, goal.x, goal.y);
     bool goalReached = false;
 
+    int curMap = getCurrentMapIndex(bootstrap);
+    bool avoidTown = g_botState != ROLBotStateGoingToNPC && g_botState != ROLBotStateBuyingSupplies &&
+                     g_botState != ROLBotStateGoingToGearShop && g_botState != ROLBotStateBuyingGear &&
+                     g_botState != ROLBotStateGoingToVault && g_botState != ROLBotStateStashingVault &&
+                     g_botState != ROLBotStateDoingPostQuestTrade &&
+                     !isInsideTownSafezone(curMap, start) && !isInsideTownSafezone(curMap, goal);
+    auto nearLorenciaWall = [](TileCoord tile) {
+        return tile.x >= 113 && tile.x <= 153 && tile.y >= 110 && tile.y <= 147;
+    };
+    bool avoidLorenciaWall = avoidTown && curMap == 0 && !nearLorenciaWall(start) && !nearLorenciaWall(goal);
+    ROLSettings *cfg = [ROLSettings shared];
+    bool avoidStrongMonsters = cfg.heroLevel > 0 && cfg.heroLevel < 80 && s_liveDangerMonCount > 0 &&
+                               [NSDate timeIntervalSinceReferenceDate] - s_liveDangerMonUpdatedAt <= 2.5;
+    bool woundedHero = avoidStrongMonsters && getHeroHpPercent() < 45.0f;
+
     // Bounding search iterations to keep frame time < 1ms
     int iterations = 0;
     const int maxIterations = 32000;
@@ -21239,6 +21209,9 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
             int ny = cy + dY[i];
 
             if (nx < 0 || nx > 255 || ny < 0 || ny > 255) continue;
+            NodeState &neighbor = s_nodeStates[nx][ny];
+            if (neighbor.searchId == s_currentSearchId && neighbor.closed) continue;
+            if (!isRawWalkable(bootstrap, nx, ny)) continue;
 
             // Diagonal corner-cutting check
             if (dX[i] != 0 && dY[i] != 0) {
@@ -21252,37 +21225,21 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
             // Cell safety check
             bool isHard = false;
             float penalty = 0.0f;
-            evaluateTileSafety(bootstrap, nx, ny, isHard, penalty);
+            if (useHardInflation) {
+                evaluateTileSafety(bootstrap, nx, ny, isHard, penalty);
+                if (isHard && !(nx == goal.x && ny == goal.y) && !(nx == start.x && ny == start.y)) continue;
+            }
 
-            if (!isRawWalkable(bootstrap, nx, ny)) continue;
-            if (useHardInflation && isHard && !(nx == goal.x && ny == goal.y) && !(nx == start.x && ny == start.y)) continue;
-
-            // CHẶN TUYỆT ĐỐI CẮT XUYÊN QUA SAFEZONE LÀNG (kể cả ở pass fallback useHardInflation=false!):
-            // Tránh nhân vật đang tuần tra ngoài đồng đi xuyên qua Safezone Lorencia gây mất trạng thái chiến đấu & kích hoạt nhầm hồi sinh!
-            ROLSettings *curCfg = [ROLSettings shared];
             float townAvoidPen = 0.0f;
-            if (g_botState != ROLBotStateGoingToNPC && g_botState != ROLBotStateBuyingSupplies &&
-                g_botState != ROLBotStateGoingToGearShop && g_botState != ROLBotStateBuyingGear &&
-                g_botState != ROLBotStateGoingToVault && g_botState != ROLBotStateStashingVault &&
-                g_botState != ROLBotStateDoingPostQuestTrade) {
-                int curMap = getCurrentMapIndex(bootstrap);
-                if (!isInsideTownSafezone(curMap, start) && !isInsideTownSafezone(curMap, goal)) {
-                    if (isInsideTownSafezone(curMap, (TileCoord){nx, ny})) {
-                        townAvoidPen = 550.0f;
-                    } else if (curMap == 0 && nx >= 113 && nx <= 153 && ny >= 110 && ny <= 147 &&
-                               !(start.x >= 113 && start.x <= 153 && start.y >= 110 && start.y <= 147) &&
-                               !(goal.x >= 113 && goal.x <= 153 && goal.y >= 110 && goal.y <= 147)) {
-                        // Vành đai đệm 2 ô quanh tường thành Lorencia để nhân vật đi vòng mượt ngoài bãi quái, không chạm rìa cổng thành!
-                        townAvoidPen = 180.0f;
-                    }
-                }
+            if (avoidTown && isInsideTownSafezone(curMap, (TileCoord){nx, ny})) {
+                townAvoidPen = 550.0f;
+            } else if (avoidLorenciaWall && nearLorenciaWall((TileCoord){nx, ny})) {
+                townAvoidPen = 180.0f;
             }
 
             // Đệm tránh đi xuyên thẳng qua thân quái vượt cấp khi lướt di chuyển / Hit-and-Run (không tạo tường chắn chặn đường đánh!)
             float monDangerPen = 0.0f;
-            if (curCfg && curCfg.heroLevel > 0 && curCfg.heroLevel < 80 && s_liveDangerMonCount > 0 &&
-                ([NSDate timeIntervalSinceReferenceDate] - s_liveDangerMonUpdatedAt <= 2.5)) {
-                bool woundedHero = (getHeroHpPercent() < 45.0f);
+            if (avoidStrongMonsters) {
                 for (int dmIdx = 0; dmIdx < s_liveDangerMonCount; dmIdx++) {
                     TileCoord dmC = s_liveDangerMonCoords[dmIdx];
                     float dm = hypotf((float)(nx - dmC.x), (float)(ny - dmC.y));
@@ -21294,7 +21251,7 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
                 }
             }
 
-            float stepCost = baseCosts[i] + (useHardInflation ? penalty : 0.0f) + townAvoidPen + monDangerPen;
+            float stepCost = baseCosts[i] + penalty + townAvoidPen + monDangerPen;
             float newG = curG + stepCost;
 
             if (s_nodeStates[nx][ny].searchId != s_currentSearchId) {
@@ -21302,8 +21259,6 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
                 s_nodeStates[nx][ny].g = 1e9f;
                 s_nodeStates[nx][ny].closed = false;
             }
-
-            if (s_nodeStates[nx][ny].closed) continue;
 
             if (newG < s_nodeStates[nx][ny].g) {
                 s_nodeStates[nx][ny].g = newG;
@@ -22048,47 +22003,41 @@ static inline void setAutoAttackTarget(void *self, int targetKey, bool lock) {
 static bool s_routeSpotScoutResetNeeded = false;
 
 static void ensureHelperRunning(void *self) {
-    if (!self || !s_inGameWorldActive) return;
+    if (!self || !s_inGameWorldActive || isHelperActive(self)) return;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    
-    // Luôn bật MU Helper gốc của game ngay từ Level 1 trong suốt quá trình train (auto)
+    // Chờ bản đồ tải xong trước khi bật MU Helper.
+    if (now - s_lastWarpTime < 3.0) return;
+
+    void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(self) : NULL;
+    if (!player) return;
     ROLSettings *cfg = [ROLSettings shared];
-    if (cfg && !cfg.enableMuHelper) {
-        cfg.enableMuHelper = YES;
-    }
-    
-    if (cfg.isBotRunning && cfg.combatMode == 0 && g_botState != ROLBotStateFarming) return;
-    if (now - s_lastWarpTime < 3.0) return; // Chờ game load xong bản đồ sau Warp mới kích hoạt MU Helper!
+    TileCoord hero = getHeroCurrentCoord(self);
+    int currentMap = getCurrentMapIndex(self);
+    if (currentMap < 0 || hero.x <= 0 || hero.y <= 0) return;
+    bool inSafeZone = PlayerController_get_InSafeZone ? PlayerController_get_InSafeZone(player)
+                                                     : isInsideTownSafezone(currentMap, hero);
+    if (inSafeZone) return;
 
-    int curMapHlp = getCurrentMapIndex(self);
-    bool inTownHlp = (curMapHlp >= 0 && cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0)
-        ? isInsideTownSafezone(curMapHlp, cfg.currentCoord)
-        : false;
-    if (inTownHlp) {
-        // Không gọi StartHelper khi đang đứng trong SafeZone làng (game dễ từ chối hoặc khóa trạng thái Helper sau warp!)
-        return;
-    }
+    static NSTimeInterval s_lastHelperStartAttempt = 0;
+    if (now - s_lastHelperStartAttempt < 1.0) return;
+    s_lastHelperStartAttempt = now;
 
-    if (!isHelperActive(self)) {
-        static NSTimeInterval s_lastHelperStartAttempt = 0;
-        if (now - s_lastHelperStartAttempt < 1.0) return; // Debounce 1.0s tránh spam StartHelper liên tục
-        s_lastHelperStartAttempt = now;
-        
-        ROL_Log(@"[ROL MU Helper] Starting native helper (Lv%ld).", (long)(cfg ? cfg.heroLevel : 0));
-        clearBootstrapTargetLock(self);
-        try {
-            @try {
-                if (GameBootstrap_StartHelper) {
-                    GameBootstrap_StartHelper(self);
-                } else if (GameBootstrap_ToggleHelperKey) {
-                    GameBootstrap_ToggleHelperKey(self);
-                }
-            } @catch (id ex) {
-                ROL_Log(@"[ROLAuto Helper] Exception activating helper: %@", ex);
+    ROL_Log(@"[ROL MU Helper] Bật Helper tại (%d, %d), map=%d, state=%ld.",
+            hero.x, hero.y, currentMap, (long)g_botState);
+    if (!cfg.enableMuHelper) cfg.enableMuHelper = YES;
+    clearBootstrapTargetLock(self);
+    try {
+        @try {
+            if (GameBootstrap_StartHelper) {
+                GameBootstrap_StartHelper(self);
+            } else if (GameBootstrap_ToggleHelperKey) {
+                GameBootstrap_ToggleHelperKey(self);
             }
-        } catch (...) {
-            ROL_Log(@"[ROLAuto Helper] C++/IL2CPP exception activating helper (ignored).");
+        } @catch (id ex) {
+            ROL_Log(@"[ROLAuto Helper] Exception activating helper: %@", ex);
         }
+    } catch (...) {
+        ROL_Log(@"[ROLAuto Helper] C++/IL2CPP exception activating helper (ignored).");
     }
 }
 
@@ -23573,6 +23522,7 @@ static inline bool isQ150HuntPriorityActive(ROLSettings *cfg) {
 @property (nonatomic, assign) int editorMinLevel;
 @property (nonatomic, assign) int editorMaxLevel;
 @property (nonatomic, assign) int editorMapId;
+@property (nonatomic, assign) int editorMapMoveIndex;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *editorPins;
 @property (nonatomic, strong) UIButton *btnEditorClassDropdown;
 @property (nonatomic, strong) UIButton *btnEditorMinLv;
@@ -26092,7 +26042,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 }
 
 - (void)refreshRouteEditorUI {
-    NSString *mapName = rolRouteMapBaseName(_editorMapId);
+    NSString *mapName = rolRouteMapDisplayName(_editorMapId, _editorMapMoveIndex);
     if (_btnEditorClassDropdown) {
         if (_editorClassCode.length > 0) {
             [_btnEditorClassDropdown setTitle:[NSString stringWithFormat:@"🎭 %@ ▾", _editorClassCode] forState:UIControlStateNormal];
@@ -26213,13 +26163,14 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     for (int i = 0; i < kRolRouteMapOptionCount; i++) {
         int mid = kRolRouteMapOptions[i].mapId;
+        int moveIndex = kRolRouteMapOptions[i].gateMove;
         NSString *mName = [NSString stringWithUTF8String:kRolRouteMapOptions[i].name];
-        NSString *title = (mid == _editorMapId) ? [NSString stringWithFormat:@"✅ %@", mName] : mName;
+        NSString *title = (mid == _editorMapId && moveIndex == _editorMapMoveIndex)
+            ? [NSString stringWithFormat:@"✅ %@", mName] : mName;
         [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            if (_editorMapId != mid) {
-                _editorMapId = mid;
-                [_editorPins removeAllObjects];
-            }
+            if (_editorMapId != mid) [_editorPins removeAllObjects];
+            _editorMapId = mid;
+            _editorMapMoveIndex = moveIndex;
             [self refreshRouteEditorUI];
         }]];
     }
@@ -26239,6 +26190,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     }
     __weak typeof(self) weakSelf = self;
     [ROLRouteMapPickerView presentForMapId:_editorMapId
+                                 moveIndex:_editorMapMoveIndex
                                   minLevel:_editorMinLevel
                                   maxLevel:_editorMaxLevel
                                initialPins:_editorPins
@@ -26265,10 +26217,15 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     }
     if (!_editorPins) _editorPins = [NSMutableArray array];
     if (_editorPins.count == 0) {
+        if (_editorMapId != curMap) _editorMapMoveIndex = 0;
         _editorMapId = curMap;
     } else if (_editorMapId != curMap) {
         self.statusLabel.text = [NSString stringWithFormat:@"⚠️ Bạn đang ở %@ ≠ Map đang sửa (%@)!",
                                  rolRouteMapBaseName(curMap), rolRouteMapBaseName(_editorMapId)];
+        return;
+    }
+    if (!rolRouteViewContainsTile(rolRouteViewBounds(_editorMapId, _editorMapMoveIndex), c)) {
+        self.statusLabel.text = @"Nhân vật đang ở ngoài khu đã chọn.";
         return;
     }
     [_editorPins addObject:@{ @"x": @(c.x), @"y": @(c.y) }];
@@ -26369,10 +26326,20 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     }
 
     int mapId = (_editorMapId == 30) ? 51 : _editorMapId;
+    if (_editorMapMoveIndex != 0) {
+        CGRect bounds = rolRouteViewBounds(mapId, _editorMapMoveIndex);
+        for (NSDictionary *pin in _editorPins) {
+            TileCoord tile = { [pin[@"x"] intValue], [pin[@"y"] intValue] };
+            if (!rolRouteViewContainsTile(bounds, tile)) {
+                self.statusLabel.text = @"Có điểm ghim ngoài khu đã chọn. Hãy kiểm tra trên bản đồ tổng.";
+                return;
+            }
+        }
+    }
     NSString *gateName = nil;
     TileCoord bestStart = { 128, 128 };
-    rolResolveBestWarpForWaypoints(mapId, _editorPins, NULL, &gateName, NULL, NULL, &bestStart, NULL);
-    NSString *baseMap = rolRouteMapBaseName(mapId);
+    rolResolveBestWarpForWaypoints(mapId, _editorPins, NULL, &gateName, NULL, NULL, &bestStart, NULL, _editorMapMoveIndex);
+    NSString *baseMap = rolRouteMapDisplayName(mapId, _editorMapMoveIndex);
     NSString *rId = (_editingRouteId.length > 0)
         ? _editingRouteId
         : [NSString stringWithFormat:@"route_%ld_%u", (long)[[NSDate date] timeIntervalSince1970], arc4random_uniform(10000)];
@@ -26386,6 +26353,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         @"min_level": @(minLv),
         @"max_level": @(maxLv),
         @"map_id": @(mapId),
+        @"gate_move_index": @(_editorMapMoveIndex),
         @"map_name": gateName ?: baseMap,
         @"destination": @{ @"x": @(bestStart.x), @"y": @(bestStart.y) },
         @"waypoints": [_editorPins copy]
@@ -26592,6 +26560,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     _editorMinLevel = r[@"min_level"] ? [r[@"min_level"] intValue] : 0;
     _editorMaxLevel = r[@"max_level"] ? [r[@"max_level"] intValue] : 10;
     _editorMapId = rolRouteMapIdFromDict(r);
+    _editorMapMoveIndex = rolRoutePreferredGate(r);
     _editorPins = [NSMutableArray array];
     NSArray *wps = r[@"waypoints"];
     if ([wps isKindOfClass:[NSArray class]]) {
@@ -32298,6 +32267,11 @@ static void hook_GameBootstrap_Update(void *self) {
     }
     
 run_main_fsm:
+    // Bật MU Helper trên đường tới bãi để có thể dọn quái trước khi tới điểm ghim.
+    if (cfg.isBotRunning && !s_manualGotoActive && !isDead &&
+        (g_botState == ROLBotStateNavigatingToSpot || g_botState == ROLBotStateFarming)) {
+        ensureHelperRunning(self);
+    }
     // Main Autoplay State Machine
     switch (g_botState) {
         case ROLBotStateNavigatingToSpot: {
@@ -32336,7 +32310,8 @@ run_main_fsm:
                 int bestRouteMoveIdx = targetMoveIdx;
                 int bestGateWpIdx = 0;
                 TileCoord bestGateWp = effectiveSpot;
-                rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &bestRouteMoveIdx, NULL, &bestGateLandingNav, &bestGateWpIdx, &bestGateWp, &routeMinGateDist);
+                rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &bestRouteMoveIdx, NULL, &bestGateLandingNav,
+                                              &bestGateWpIdx, &bestGateWp, &routeMinGateDist, rolActiveRoutePreferredGate(cfg, targetMapIdx));
                 if (bestRouteMoveIdx > 0) targetMoveIdx = bestRouteMoveIdx;
                 effectiveSpot = bestGateWp;
                 s_patrolStationIdx = bestGateWpIdx;
@@ -34021,7 +33996,8 @@ run_main_fsm:
                 int moveIdx = getMoveIndexForWarp(cfg.targetMapName, targetMapIdx, cfg.targetSpot);
                 if (cfg.combatMode == 2 && cfg.customPatrolWaypoints && cfg.customPatrolWaypoints.count > 0) {
                     int routeMove = -1;
-                    rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &routeMove, NULL, NULL, NULL, NULL, NULL);
+                    rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &routeMove, NULL, NULL, NULL, NULL, NULL,
+                                                  rolActiveRoutePreferredGate(cfg, targetMapIdx));
                     if (routeMove >= 0) moveIdx = routeMove;
                 }
                 if (targetMapIdx != curMapWd && curGoldWd < 2000) {
@@ -34772,7 +34748,8 @@ run_main_fsm:
                     int moveIdx = getMoveIndexForWarp(cfg.targetMapName, targetMapIdx, cfg.targetSpot);
                     if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
                         int routeMove = moveIdx;
-                        rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &routeMove, NULL, NULL, NULL, NULL, NULL);
+                        rolResolveBestWarpForWaypoints(targetMapIdx, cfg.customPatrolWaypoints, &routeMove, NULL, NULL, NULL, NULL, NULL,
+                                                      rolActiveRoutePreferredGate(cfg, targetMapIdx));
                         if (routeMove > 0) moveIdx = routeMove;
                     }
                     if (targetMapIdx != curMapEnd && curGoldNow < 2000) {
@@ -35967,7 +35944,8 @@ run_main_fsm:
                 int moveIdxV = getMoveIndexForWarp(cfg.targetMapName, targetMapV, cfg.targetSpot);
                 if (cfg.combatMode == 2 && cfg.customPatrolWaypoints && cfg.customPatrolWaypoints.count > 0) {
                     int routeMoveV = -1;
-                    rolResolveBestWarpForWaypoints(targetMapV, cfg.customPatrolWaypoints, &routeMoveV, NULL, NULL, NULL, NULL, NULL);
+                    rolResolveBestWarpForWaypoints(targetMapV, cfg.customPatrolWaypoints, &routeMoveV, NULL, NULL, NULL, NULL, NULL,
+                                                  rolActiveRoutePreferredGate(cfg, targetMapV));
                     if (routeMoveV >= 0) moveIdxV = routeMoveV;
                 }
                 if (targetMapV != curMapV && curGoldV < 2000) {

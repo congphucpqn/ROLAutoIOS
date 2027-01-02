@@ -89,11 +89,12 @@ static void rolMigrateSavedRoutesClassToDK(NSMutableArray<NSDictionary *> *route
     rolSeedDefaultClassRoutesIfNeeded(routes);
 }
 
-typedef struct {
+struct ROLRouteMapOption {
     int mapId;
     const char *name;
     const char *shortName;
-} ROLRouteMapOption;
+    int gateMove = 0;
+};
 
 static const ROLRouteMapOption kRolRouteMapOptions[] = {
     {  0, "Lorencia",    "Lorencia" },
@@ -101,7 +102,15 @@ static const ROLRouteMapOption kRolRouteMapOptions[] = {
     {  2, "Devias",      "Devias" },
     {  1, "Dungeon",     "Dungeon" },
     {  7, "Atlans",      "Atlans" },
+    {  7, "Atlans 2",    "Atlans 2", 12 },
+    {  7, "Atlans 3",    "Atlans 3", 13 },
     {  4, "Lost Tower",  "Lost Tower" },
+    {  4, "Lost Tower 2", "LT 2", 15 },
+    {  4, "Lost Tower 3", "LT 3", 16 },
+    {  4, "Lost Tower 4", "LT 4", 17 },
+    {  4, "Lost Tower 5", "LT 5", 18 },
+    {  4, "Lost Tower 6", "LT 6", 19 },
+    {  4, "Lost Tower 7", "LT 7", 20 },
     {  8, "Tarkan",      "Tarkan" },
     { 51, "Elbeland",    "Elbeland" },
     { 33, "Aida",        "Aida" },
@@ -161,6 +170,19 @@ static inline NSString *rolRouteMapBaseName(int mapId) {
     return @"Lorencia";
 }
 
+static const ROLRouteWarpGate *rolRouteGate(int mapId, int moveIndex) {
+    if (mapId == 30) mapId = 51;
+    for (const auto &gate : kRolRouteWarpGates) {
+        if (gate.mapId == mapId && gate.moveIndex == moveIndex) return &gate;
+    }
+    return nullptr;
+}
+
+static NSString *rolRouteMapDisplayName(int mapId, int moveIndex) {
+    const ROLRouteWarpGate *gate = rolRouteGate(mapId, moveIndex);
+    return gate ? [NSString stringWithUTF8String:gate->gateName] : rolRouteMapBaseName(mapId);
+}
+
 static inline int rolRouteMapIdFromDict(NSDictionary *route) {
     if (![route isKindOfClass:[NSDictionary class]]) return 0;
     if (route[@"map_id"] != nil) {
@@ -171,6 +193,23 @@ static inline int rolRouteMapIdFromDict(NSDictionary *route) {
     NSString *mName = route[@"map_name"];
     int mid = getMapIndexFromName(mName);
     return (mid == 30) ? 51 : mid;
+}
+
+static int rolRoutePreferredGate(NSDictionary *route) {
+    int moveIndex = [route[@"gate_move_index"] intValue];
+    return rolRouteGate(rolRouteMapIdFromDict(route), moveIndex) ? moveIndex : 0;
+}
+
+static int rolActiveRoutePreferredGate(ROLSettings *cfg, int mapId) {
+    @synchronized(cfg) {
+        if (cfg.activeSavedRouteId.length == 0) return 0;
+        for (NSDictionary *route in cfg.customSavedRoutes) {
+            if ([route[@"id"] isEqualToString:cfg.activeSavedRouteId] && rolRouteMapIdFromDict(route) == mapId) {
+                return rolRoutePreferredGate(route);
+            }
+        }
+    }
+    return 0;
 }
 
 static inline void rolGetSafezoneBoundsForMap(int mapId, int *minX, int *maxX, int *minY, int *maxY) {
@@ -196,7 +235,8 @@ static void rolResolveBestWarpForWaypoints(int mapId,
                                            TileCoord *outGateLanding,
                                            int *outNearestWpIdx,
                                            TileCoord *outNearestWp,
-                                           float *outMinDist) {
+                                           float *outMinDist,
+                                           int preferredGate = 0) {
     if (mapId == 30) mapId = 51;
     int bestMoveIdx = 2;
     NSString *bestGateName = rolRouteMapBaseName(mapId);
@@ -207,7 +247,8 @@ static void rolResolveBestWarpForWaypoints(int mapId,
 
     // Default to first gate of mapId
     for (int g = 0; g < kRolRouteWarpGateCount; g++) {
-        if (kRolRouteWarpGates[g].mapId == mapId) {
+        if (kRolRouteWarpGates[g].mapId == mapId &&
+            (preferredGate == 0 || preferredGate == kRolRouteWarpGates[g].moveIndex)) {
             bestMoveIdx = kRolRouteWarpGates[g].moveIndex;
             bestGateName = [NSString stringWithUTF8String:kRolRouteWarpGates[g].gateName];
             bestLanding = kRolRouteWarpGates[g].landing;
@@ -234,7 +275,8 @@ static void rolResolveBestWarpForWaypoints(int mapId,
         }
 
         for (int g = 0; g < kRolRouteWarpGateCount; g++) {
-            if (kRolRouteWarpGates[g].mapId != mapId) continue;
+            if (kRolRouteWarpGates[g].mapId != mapId ||
+                (preferredGate != 0 && preferredGate != kRolRouteWarpGates[g].moveIndex)) continue;
             TileCoord gatePt = kRolRouteWarpGates[g].landing;
             for (NSUInteger i = 0; i < waypoints.count; i++) {
                 id item = waypoints[i];
@@ -349,7 +391,7 @@ static NSString *rolFormatSavedRouteDisplayTitle(NSDictionary *r) {
     NSArray *wps = r[@"waypoints"];
     NSUInteger cnt = [wps isKindOfClass:[NSArray class]] ? wps.count : 0;
     NSString *gateName = nil;
-    rolResolveBestWarpForWaypoints(mapId, wps, NULL, &gateName, NULL, NULL, NULL, NULL);
+    rolResolveBestWarpForWaypoints(mapId, wps, NULL, &gateName, NULL, NULL, NULL, NULL, rolRoutePreferredGate(r));
     NSString *baseMap = rolRouteMapBaseName(mapId);
     NSString *mapDisp = (gateName && ![gateName isEqualToString:baseMap])
         ? [NSString stringWithFormat:@"%@→%@", baseMap, gateName]
@@ -375,7 +417,8 @@ static BOOL rolApplySavedRoute(NSDictionary *route, ROLSettings *cfg, BOOL trigg
     int bestWpIdx = 0;
     TileCoord bestWp = { 0, 0 };
     float minGateDist = 0.0f;
-    rolResolveBestWarpForWaypoints(mapId, savedWps, &bestMoveIdx, &bestGateName, &bestGateLanding, &bestWpIdx, &bestWp, &minGateDist);
+    rolResolveBestWarpForWaypoints(mapId, savedWps, &bestMoveIdx, &bestGateName, &bestGateLanding, &bestWpIdx, &bestWp,
+                                  &minGateDist, rolRoutePreferredGate(route));
 
     NSMutableArray<NSValue *> *parsedWps = [NSMutableArray array];
     for (id item in savedWps) {
@@ -927,14 +970,24 @@ static bool rolCaptureAndCacheWalkGrid(void *bootstrap, int mapId, uint8_t outGr
 }
 
 static bool rolLoadWalkGridForMap(void *bootstrap, int mapId, uint8_t outGrid[128 * 128]) {
-    if (rolCaptureAndCacheWalkGrid(bootstrap, mapId, outGrid)) {
-        return true;
-    }
     NSData *d = [NSData dataWithContentsOfFile:rolMapGridCachePath(mapId)];
     if (d && d.length == 128 * 128) {
         memcpy(outGrid, d.bytes, 128 * 128);
         return true;
     }
+    NSString *mapDump = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                         [NSString stringWithFormat:@"rol_map_%d_walkable.bin", mapId]];
+    NSData *fullMap = [NSData dataWithContentsOfFile:mapDump];
+    if (fullMap.length == 256 * 256) {
+        const uint8_t *cells = (const uint8_t *)fullMap.bytes;
+        for (int y = 0; y < 128; ++y) {
+            for (int x = 0; x < 128; ++x) {
+                outGrid[y * 128 + x] = cells[(y * 2) * 256 + x * 2];
+            }
+        }
+        return true;
+    }
+    if (rolCaptureAndCacheWalkGrid(bootstrap, mapId, outGrid)) return true;
     memset(outGrid, 0, 128 * 128);
     return false;
 }
@@ -982,6 +1035,46 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
 // ==============================================================================
 // CANVAS VẼ BẢN ĐỒ 2D TƯƠNG TÁC (CHẠM ĐỂ GHIM ĐIỂM, CHẠM LẠI VÀO ĐIỂM ĐỂ XÓA)
 // ==============================================================================
+static bool rolPresetMatchesMap(const ROLLevelPatrolPreset &preset, int mapId, int moveIndex) {
+    NSString *name = [NSString stringWithUTF8String:preset.mapName];
+    int presetMap = getMapIndexFromName(name);
+    if (presetMap == 30) presetMap = 51;
+    if (mapId == 30) mapId = 51;
+    if (presetMap != mapId) return false;
+    return moveIndex == 0 || getMoveIndexForWarp(name, mapId, preset.points[0]) == moveIndex;
+}
+
+static CGRect rolRouteViewBounds(int mapId, int moveIndex) {
+    CGRect bounds = CGRectMake(0, 0, 255, 255);
+    if (!rolRouteGate(mapId, moveIndex)) return bounds;
+    switch (moveIndex) {
+        case 12: bounds = CGRectMake(120, 0, 135, 104); break;   // Atlans 2
+        case 13: bounds = CGRectMake(0, 105, 255, 150); break;   // Atlans 3
+        case 15: bounds = CGRectMake(161, 160, 94, 95); break;   // Lost Tower 2
+        case 16: bounds = CGRectMake(71, 145, 89, 110); break;   // Lost Tower 3
+        case 17: bounds = CGRectMake(71, 70, 89, 74); break;     // Lost Tower 4
+        case 18: bounds = CGRectMake(71, 0, 89, 69); break;      // Lost Tower 5
+        case 19: bounds = CGRectMake(0, 0, 70, 69); break;       // Lost Tower 6
+        case 20: bounds = CGRectMake(0, 70, 70, 185); break;     // Lost Tower 7
+        default: return bounds;
+    }
+
+    // Giữ toàn bộ điểm của tuyến mẫu đi qua ranh giới giữa hai phân khu.
+    for (const auto &preset : g_levelPatrolPresets) {
+        if (!rolPresetMatchesMap(preset, mapId, moveIndex)) continue;
+        for (int i = 0; i < preset.pointCount; ++i) {
+            TileCoord point = preset.points[i];
+            bounds = CGRectUnion(bounds, CGRectMake(point.x - 1, point.y - 1, 2, 2));
+        }
+    }
+    return CGRectIntersection(bounds, CGRectMake(0, 0, 255, 255));
+}
+
+static bool rolRouteViewContainsTile(CGRect bounds, TileCoord tile) {
+    return tile.x >= CGRectGetMinX(bounds) && tile.x <= CGRectGetMaxX(bounds) &&
+           tile.y >= CGRectGetMinY(bounds) && tile.y <= CGRectGetMaxY(bounds);
+}
+
 @interface ROLRouteMapCanvasView : UIView <UIGestureRecognizerDelegate> {
     uint8_t _walkGrid[128 * 128];
     BOOL _hasWalkGrid;
@@ -990,12 +1083,14 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     CGFloat _mapZoom;
     CGPoint _mapOffset;
     CGPoint _pinchCenter;
+    CGRect _tileBounds;
     UIPinchGestureRecognizer *_mapPinch;
     UIButton *_zoomInButton;
     UIButton *_zoomOutButton;
     std::vector<TileCoord> _referencePoints;
 }
 @property (nonatomic, assign) int mapId;
+@property (nonatomic, assign) int mapMoveIndex;
 @property (nonatomic, strong) UIImage *terrainImage;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *pins; // @{@"x":@(x), @"y":@(y)}
 @property (nonatomic, assign) TileCoord heroCoord;
@@ -1021,6 +1116,7 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
         self.pins = [NSMutableArray array];
         _draggingPinIdx = -1;
         _mapZoom = 1.0;
+        _tileBounds = CGRectMake(0, 0, 255, 255);
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleMapTap:)];
         tap.delegate = self;
         [self addGestureRecognizer:tap];
@@ -1065,16 +1161,18 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
     CGFloat padL = 22.0, padR = 10.0, padT = 36.0, padB = 28.0;
     CGFloat availW = MAX(40.0, self.bounds.size.width - padL - padR);
     CGFloat availH = MAX(40.0, self.bounds.size.height - padT - padB);
-    CGFloat side = MIN(availW, availH);
-    CGFloat ox = padL + (availW - side) * 0.5;
-    CGFloat oy = padT + (availH - side) * 0.5;
-    return CGRectMake(ox, oy, side, side);
+    CGFloat scale = MIN(availW / _tileBounds.size.width, availH / _tileBounds.size.height);
+    CGFloat width = _tileBounds.size.width * scale;
+    CGFloat height = _tileBounds.size.height * scale;
+    return CGRectMake(padL + (availW - width) * 0.5, padT + (availH - height) * 0.5, width, height);
 }
 
 - (CGRect)mapPlotRect {
     CGRect viewport = [self mapViewportRect];
-    return CGRectMake(viewport.origin.x + _mapOffset.x, viewport.origin.y + _mapOffset.y,
-                      viewport.size.width * _mapZoom, viewport.size.height * _mapZoom);
+    CGFloat scale = viewport.size.width * _mapZoom / _tileBounds.size.width;
+    return CGRectMake(viewport.origin.x + _mapOffset.x - CGRectGetMinX(_tileBounds) * scale,
+                      viewport.origin.y + _mapOffset.y - (255.0 - CGRectGetMaxY(_tileBounds)) * scale,
+                      255.0 * scale, 255.0 * scale);
 }
 
 - (void)setMapOffsetClamped:(CGPoint)offset {
@@ -1162,8 +1260,8 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
     double ny = 1.0 - ((pt.y - r.origin.y) / MAX(1.0, r.size.height));
     int tx = (int)lround(nx * 255.0);
     int ty = (int)lround(ny * 255.0);
-    tx = MIN(255, MAX(1, tx));
-    ty = MIN(255, MAX(1, ty));
+    tx = MIN((int)CGRectGetMaxX(_tileBounds), MAX(MAX(1, (int)CGRectGetMinX(_tileBounds)), tx));
+    ty = MIN((int)CGRectGetMaxY(_tileBounds), MAX(MAX(1, (int)CGRectGetMinY(_tileBounds)), ty));
     return (TileCoord){ tx, ty };
 }
 
@@ -1200,6 +1298,8 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
     int curMap = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
     if (curMap == 30) curMap = 51;
     int reqM = (self.mapId == 30) ? 51 : self.mapId;
+    _tileBounds = rolRouteViewBounds(reqM, self.mapMoveIndex);
+    [self setMapOffsetClamped:_mapOffset];
     self.heroOnThisMap = (curMap == reqM);
     if (self.heroOnThisMap && g_bootstrapInstance) {
         self.heroCoord = getHeroCurrentCoord(g_bootstrapInstance);
@@ -1211,9 +1311,7 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
     _referencePoints.clear();
     for (int p = 0; p < g_levelPatrolPresetCount; p++) {
         const auto &preset = g_levelPatrolPresets[p];
-        int presetMap = getMapIndexFromName([NSString stringWithUTF8String:preset.mapName]);
-        if (presetMap == 30) presetMap = 51;
-        if (presetMap == reqM) {
+        if (rolPresetMatchesMap(preset, reqM, self.mapMoveIndex)) {
             _referencePoints.insert(_referencePoints.end(), preset.points, preset.points + preset.pointCount);
         }
     }
@@ -1252,7 +1350,8 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
     }
 
     TileCoord rawTile = [self viewPointToTile:pt];
-    [self addPinAtTile:[self snapTileToWalkGrid:rawTile]];
+    TileCoord snapped = [self snapTileToWalkGrid:rawTile];
+    [self addPinAtTile:rolRouteViewContainsTile(_tileBounds, snapped) ? snapped : rawTile];
 }
 
 - (void)addPinAtTile:(TileCoord)tile {
@@ -1292,6 +1391,7 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
         if (_draggingPinIdx >= 0 && _draggingPinIdx < (NSInteger)self.pins.count) {
             TileCoord rawTile = [self viewPointToTile:pt];
             TileCoord snapped = [self snapTileToWalkGrid:rawTile];
+            if (!rolRouteViewContainsTile(_tileBounds, snapped)) snapped = rawTile;
             self.pins[_draggingPinIdx] = @{ @"x": @(snapped.x), @"y": @(snapped.y) };
             NSInteger movedIdx = _draggingPinIdx;
             _draggingPinIdx = -1;
@@ -1378,7 +1478,8 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
         NSForegroundColorAttributeName: [UIColor colorWithRed:1.0 green:0.88 blue:0.30 alpha:1.0]
     };
     for (int g = 0; g < kRolRouteWarpGateCount; g++) {
-        if (kRolRouteWarpGates[g].mapId != reqM) continue;
+        if (kRolRouteWarpGates[g].mapId != reqM ||
+            (self.mapMoveIndex != 0 && self.mapMoveIndex != kRolRouteWarpGates[g].moveIndex)) continue;
         TileCoord gp = kRolRouteWarpGates[g].landing;
         CGPoint pt = [self tileToViewPointX:gp.x y:gp.y];
         if (!CGRectContainsPoint(CGRectInset(viewport, -4.0, -4.0), pt)) continue;
@@ -1495,7 +1596,7 @@ static constexpr CGFloat kRouteMapMaxZoom = 8.0;
         NSFontAttributeName: [UIFont boldSystemFontOfSize:9.0],
         NSForegroundColorAttributeName: [UIColor colorWithRed:0.55 green:0.90 blue:1.0 alpha:1.0]
     };
-    NSString *mapTitle = [NSString stringWithFormat:@"%@ · Bắc ↑", rolRouteMapBaseName(reqM)];
+    NSString *mapTitle = [NSString stringWithFormat:@"%@ · Bắc ↑", rolRouteMapDisplayName(reqM, self.mapMoveIndex)];
     [mapTitle drawAtPoint:CGPointMake(9.0, 6.0) withAttributes:titleAttr];
     [@"Chụm hai ngón để đổi độ phóng" drawAtPoint:CGPointMake(9.0, 19.0) withAttributes:tickAttr];
     [@"Xanh mờ là mốc tuần tra · Chấm viền trắng là nhân vật"
@@ -1516,7 +1617,7 @@ static bool rolParseRouteCoordinate(NSString *text, int *value) {
     return true;
 }
 
-static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
+static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel, int moveIndex = 0) {
     if (mapId == 30) mapId = 51;
     int bestIndex = -1;
     int bestOverlap = 0;
@@ -1524,9 +1625,7 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
     for (int i = 0; i < g_levelPatrolPresetCount; i++) {
         const ROLLevelPatrolPreset &preset = g_levelPatrolPresets[i];
         if (preset.pointCount <= 0) continue;
-        int presetMap = getMapIndexFromName([NSString stringWithUTF8String:preset.mapName]);
-        if (presetMap == 30) presetMap = 51;
-        if (presetMap != mapId) continue;
+        if (!rolPresetMatchesMap(preset, mapId, moveIndex)) continue;
 
         // Giá trị âm cho biết mẫu nằm ngoài khoảng cấp và cách khoảng đó bao xa.
         int overlap = MIN(maxLevel, preset.maxLevel) - MAX(minLevel, preset.minLevel) + 1;
@@ -1543,6 +1642,7 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
 
 @interface ROLRouteMapPickerView : UIView
 @property (nonatomic, assign) int mapId;
+@property (nonatomic, assign) int mapMoveIndex;
 @property (nonatomic, assign) int minLevel;
 @property (nonatomic, assign) int maxLevel;
 @property (nonatomic, strong) ROLRouteMapCanvasView *canvas;
@@ -1554,6 +1654,7 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
 @property (nonatomic, strong) UITextField *coordinateYField;
 @property (nonatomic, copy) void (^onSavePins)(NSArray<NSDictionary *> *savedPins);
 + (void)presentForMapId:(int)mapId
+              moveIndex:(int)moveIndex
                minLevel:(int)minLv
                maxLevel:(int)maxLv
             initialPins:(NSArray<NSDictionary *> *)initialPins
@@ -1563,6 +1664,7 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
 @implementation ROLRouteMapPickerView
 
 + (void)presentForMapId:(int)mapId
+              moveIndex:(int)moveIndex
                minLevel:(int)minLv
                maxLevel:(int)maxLv
             initialPins:(NSArray<NSDictionary *> *)initialPins
@@ -1577,6 +1679,7 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
 
         ROLRouteMapPickerView *modal = [[ROLRouteMapPickerView alloc] initWithFrame:win.bounds];
         modal.mapId = (mapId == 30) ? 51 : mapId;
+        modal.mapMoveIndex = rolRouteGate(modal.mapId, moveIndex) ? moveIndex : 0;
         modal.minLevel = minLv;
         modal.maxLevel = maxLv;
         modal.onSavePins = onSave;
@@ -1607,6 +1710,7 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
 
     _canvas = [[ROLRouteMapCanvasView alloc] initWithFrame:CGRectMake(8, 8, mapW, mapH)];
     _canvas.mapId = self.mapId;
+    _canvas.mapMoveIndex = self.mapMoveIndex;
     if ([initialPins isKindOfClass:[NSArray class]]) {
         for (NSDictionary *p in initialPins) {
             if ([p isKindOfClass:[NSDictionary class]]) {
@@ -1629,7 +1733,8 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
     _lblTitle.font = [UIFont boldSystemFontOfSize:10.5];
     _lblTitle.textColor = [UIColor whiteColor];
     _lblTitle.numberOfLines = 2;
-    _lblTitle.text = [NSString stringWithFormat:@"🗺️ %@ | Lv %d–%d", rolRouteMapBaseName(self.mapId), self.minLevel, self.maxLevel];
+    _lblTitle.text = [NSString stringWithFormat:@"🗺️ %@ | Lv %d–%d", rolRouteMapDisplayName(self.mapId, self.mapMoveIndex),
+                      self.minLevel, self.maxLevel];
     [card addSubview:_lblTitle];
     y += 28;
 
@@ -1774,9 +1879,10 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
     if (msg.length > 0) _lblLastAction.text = msg;
     NSString *gateName = nil;
     TileCoord gatePt = { 0, 0 };
-    rolResolveBestWarpForWaypoints(self.mapId, _canvas.pins, NULL, &gateName, &gatePt, NULL, NULL, NULL);
-    _lblWarpInfo.text = [NSString stringWithFormat:@"⚡ Cổng warp gần nhất:\n%@ (%d, %d) | %lu điểm",
-                         gateName ?: rolRouteMapBaseName(self.mapId), gatePt.x, gatePt.y, (unsigned long)_canvas.pins.count];
+    rolResolveBestWarpForWaypoints(self.mapId, _canvas.pins, NULL, &gateName, &gatePt, NULL, NULL, NULL, self.mapMoveIndex);
+    _lblWarpInfo.text = [NSString stringWithFormat:@"⚡ Cổng warp\n%@ (%d, %d) | %lu điểm",
+                         gateName ?: rolRouteMapDisplayName(self.mapId, self.mapMoveIndex),
+                         gatePt.x, gatePt.y, (unsigned long)_canvas.pins.count];
 
     if (_canvas.pins.count == 0) {
         _tvPins.text = @"Chưa ghim điểm nào.\nChạm map, nhập X và Y hoặc bấm Mẫu.";
@@ -1792,7 +1898,7 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
 }
 
 - (void)addTemplateTapped {
-    int presetIndex = rolFindMapTemplatePreset(self.mapId, self.minLevel, self.maxLevel);
+    int presetIndex = rolFindMapTemplatePreset(self.mapId, self.minLevel, self.maxLevel, self.mapMoveIndex);
     if (presetIndex < 0) {
         [self refreshSidebarWithAction:@"Map này chưa có lộ trình mẫu."];
         return;
@@ -1829,6 +1935,10 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
         return;
     }
 
+    if (!rolRouteViewContainsTile(rolRouteViewBounds(self.mapId, self.mapMoveIndex), tile)) {
+        [self refreshSidebarWithAction:@"Tọa độ nằm ngoài khu đang mở."];
+        return;
+    }
     [_canvas addPinAtTile:tile];
     _coordinateXField.text = @"";
     _coordinateYField.text = @"";
@@ -1845,6 +1955,10 @@ static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
     }
     TileCoord c = getHeroCurrentCoord(g_bootstrapInstance);
     if (c.x <= 0 || c.y <= 0) return;
+    if (!rolRouteViewContainsTile(rolRouteViewBounds(self.mapId, self.mapMoveIndex), c)) {
+        [self refreshSidebarWithAction:@"Nhân vật đang ở ngoài khu đang mở."];
+        return;
+    }
     [_canvas.pins addObject:@{ @"x": @(c.x), @"y": @(c.y) }];
     _canvas.heroCoord = c;
     _canvas.heroOnThisMap = YES;
