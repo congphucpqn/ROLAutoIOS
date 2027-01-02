@@ -981,10 +981,18 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
 // ==============================================================================
 // CANVAS VẼ BẢN ĐỒ 2D TƯƠNG TÁC (CHẠM ĐỂ GHIM ĐIỂM, CHẠM LẠI VÀO ĐIỂM ĐỂ XÓA)
 // ==============================================================================
-@interface ROLRouteMapCanvasView : UIView {
+@interface ROLRouteMapCanvasView : UIView <UIGestureRecognizerDelegate> {
     uint8_t _walkGrid[128 * 128];
     BOOL _hasWalkGrid;
     NSInteger _draggingPinIdx;
+    TileCoord _dragPreviewTile;
+    CGFloat _mapZoom;
+    CGPoint _mapOffset;
+    CGPoint _pinchCenter;
+    UIPinchGestureRecognizer *_mapPinch;
+    UIButton *_zoomInButton;
+    UIButton *_zoomOutButton;
+    std::vector<TileCoord> _referencePoints;
 }
 @property (nonatomic, assign) int mapId;
 @property (nonatomic, strong) UIImage *terrainImage;
@@ -998,6 +1006,8 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
 
 @implementation ROLRouteMapCanvasView
 
+static constexpr CGFloat kRouteMapMaxZoom = 8.0;
+
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
@@ -1006,25 +1016,134 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         self.layer.borderWidth = 1.5;
         self.layer.borderColor = [UIColor colorWithRed:0.25 green:0.55 blue:0.85 alpha:0.9].CGColor;
         self.clipsToBounds = YES;
+        self.multipleTouchEnabled = YES;
         self.pins = [NSMutableArray array];
         _draggingPinIdx = -1;
+        _mapZoom = 1.0;
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleMapTap:)];
+        tap.delegate = self;
         [self addGestureRecognizer:tap];
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleMapPan:)];
         pan.maximumNumberOfTouches = 1;
+        pan.delegate = self;
         [self addGestureRecognizer:pan];
+        _mapPinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(handleMapPinch:)];
+        _mapPinch.delegate = self;
+        [self addGestureRecognizer:_mapPinch];
+
+        _zoomOutButton = [self makeZoomButton:@"−" label:@"Thu nhỏ bản đồ" action:@selector(zoomOutTapped)];
+        _zoomInButton = [self makeZoomButton:@"+" label:@"Phóng to bản đồ" action:@selector(zoomInTapped)];
+        _zoomOutButton.enabled = NO;
     }
     return self;
 }
 
-- (CGRect)mapPlotRect {
-    CGFloat padL = 22.0, padR = 10.0, padT = 16.0, padB = 18.0;
+- (UIButton *)makeZoomButton:(NSString *)title label:(NSString *)label action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.backgroundColor = [UIColor colorWithRed:0.13 green:0.24 blue:0.38 alpha:1.0];
+    button.layer.cornerRadius = 4.0;
+    button.titleLabel.font = [UIFont boldSystemFontOfSize:18.0];
+    button.accessibilityLabel = label;
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [button setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.35] forState:UIControlStateDisabled];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:button];
+    return button;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat right = CGRectGetMaxX(self.bounds);
+    _zoomOutButton.frame = CGRectMake(right - 74.0, 4.0, 32.0, 28.0);
+    _zoomInButton.frame = CGRectMake(right - 38.0, 4.0, 32.0, 28.0);
+    [self setMapOffsetClamped:_mapOffset];
+}
+
+- (CGRect)mapViewportRect {
+    CGFloat padL = 22.0, padR = 10.0, padT = 36.0, padB = 28.0;
     CGFloat availW = MAX(40.0, self.bounds.size.width - padL - padR);
     CGFloat availH = MAX(40.0, self.bounds.size.height - padT - padB);
     CGFloat side = MIN(availW, availH);
     CGFloat ox = padL + (availW - side) * 0.5;
     CGFloat oy = padT + (availH - side) * 0.5;
     return CGRectMake(ox, oy, side, side);
+}
+
+- (CGRect)mapPlotRect {
+    CGRect viewport = [self mapViewportRect];
+    return CGRectMake(viewport.origin.x + _mapOffset.x, viewport.origin.y + _mapOffset.y,
+                      viewport.size.width * _mapZoom, viewport.size.height * _mapZoom);
+}
+
+- (void)setMapOffsetClamped:(CGPoint)offset {
+    CGSize size = [self mapViewportRect].size;
+    _mapOffset.x = MIN(0.0, MAX(size.width * (1.0 - _mapZoom), offset.x));
+    _mapOffset.y = MIN(0.0, MAX(size.height * (1.0 - _mapZoom), offset.y));
+}
+
+- (void)updateZoom:(CGFloat)scale fromPoint:(CGPoint)previousCenter toPoint:(CGPoint)center {
+    CGRect viewport = [self mapViewportRect];
+    CGFloat nextZoom = MIN(kRouteMapMaxZoom, MAX(1.0, scale));
+    CGFloat ratio = nextZoom / _mapZoom;
+    CGFloat oldX = previousCenter.x - viewport.origin.x - _mapOffset.x;
+    CGFloat oldY = previousCenter.y - viewport.origin.y - _mapOffset.y;
+    _mapZoom = nextZoom;
+    [self setMapOffsetClamped:CGPointMake(center.x - viewport.origin.x - oldX * ratio,
+                                         center.y - viewport.origin.y - oldY * ratio)];
+    _zoomOutButton.enabled = (_mapZoom > 1.0);
+    _zoomInButton.enabled = (_mapZoom < kRouteMapMaxZoom);
+    [self setNeedsDisplay];
+}
+
+- (void)zoomAroundMapCenterBy:(CGFloat)factor {
+    CGRect viewport = [self mapViewportRect];
+    CGPoint center = CGPointMake(CGRectGetMidX(viewport), CGRectGetMidY(viewport));
+    [self updateZoom:_mapZoom * factor fromPoint:center toPoint:center];
+}
+
+- (void)zoomInTapped {
+    [self zoomAroundMapCenterBy:2.0];
+}
+
+- (void)zoomOutTapped {
+    [self zoomAroundMapCenterBy:0.5];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    return (touch.view == self);
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+    CGPoint start = [gesture locationInView:self];
+    if ([gesture isKindOfClass:[UIPanGestureRecognizer class]]) {
+        CGPoint delta = [(UIPanGestureRecognizer *)gesture translationInView:self];
+        start.x -= delta.x;
+        start.y -= delta.y;
+        return CGRectContainsPoint([self mapViewportRect], start) &&
+               (_mapZoom > 1.0 || [self pinIndexNearPoint:start within:18.0] >= 0);
+    }
+    return (gesture != _mapPinch || CGRectContainsPoint([self mapViewportRect], start));
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture
+        shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return (gesture == _mapPinch && [other isKindOfClass:[UIPanGestureRecognizer class]]) ||
+           (other == _mapPinch && [gesture isKindOfClass:[UIPanGestureRecognizer class]]);
+}
+
+- (void)handleMapPinch:(UIPinchGestureRecognizer *)gr {
+    CGPoint center = [gr locationInView:self];
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        _pinchCenter = center;
+        _draggingPinIdx = -1;
+        gr.scale = 1.0;
+        [self setNeedsDisplay];
+    } else if (gr.state == UIGestureRecognizerStateChanged) {
+        [self updateZoom:_mapZoom * gr.scale fromPoint:_pinchCenter toPoint:center];
+        _pinchCenter = center;
+        gr.scale = 1.0;
+    }
 }
 
 // Game tile (tx: 0..255 Tây->Đông, ty: 0..255 Nam->Bắc) -> UIView point
@@ -1035,15 +1154,15 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     return CGPointMake(px, py);
 }
 
-// UIView point -> Game tile (tx: 1..254 Tây->Đông, ty: 1..254 Nam->Bắc)
+// UIView point -> Game tile (tọa độ hợp lệ: 1..255)
 - (TileCoord)viewPointToTile:(CGPoint)pt {
     CGRect r = [self mapPlotRect];
     double nx = (pt.x - r.origin.x) / MAX(1.0, r.size.width);
     double ny = 1.0 - ((pt.y - r.origin.y) / MAX(1.0, r.size.height));
     int tx = (int)lround(nx * 255.0);
     int ty = (int)lround(ny * 255.0);
-    if (tx < 1) tx = 1; if (tx > 254) tx = 254;
-    if (ty < 1) ty = 1; if (ty > 254) ty = 254;
+    tx = MIN(255, MAX(1, tx));
+    ty = MIN(255, MAX(1, ty));
     return (TileCoord){ tx, ty };
 }
 
@@ -1088,17 +1207,21 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     }
     _hasWalkGrid = rolLoadWalkGridForMap(g_bootstrapInstance, reqM, _walkGrid) ? YES : NO;
     self.terrainImage = _hasWalkGrid ? rolBuildTerrainImageFromGrid(_walkGrid, reqM) : nil;
+    _referencePoints.clear();
+    for (int p = 0; p < g_levelPatrolPresetCount; p++) {
+        const auto &preset = g_levelPatrolPresets[p];
+        int presetMap = getMapIndexFromName([NSString stringWithUTF8String:preset.mapName]);
+        if (presetMap == 30) presetMap = 51;
+        if (presetMap == reqM) {
+            _referencePoints.insert(_referencePoints.end(), preset.points, preset.points + preset.pointCount);
+        }
+    }
     [self setNeedsDisplay];
 }
 
-- (void)handleMapTap:(UITapGestureRecognizer *)gr {
-    CGPoint pt = [gr locationInView:self];
-    CGRect r = [self mapPlotRect];
-    if (!CGRectContainsPoint(CGRectInset(r, -8, -8), pt)) return;
-
-    // Nếu chạm gần 1 điểm đã ghim (<= 13pt) -> xóa điểm đó để dễ sửa nhầm
+- (NSInteger)pinIndexNearPoint:(CGPoint)pt within:(CGFloat)radius {
     NSInteger hitIdx = -1;
-    CGFloat bestHitD = 13.5;
+    CGFloat bestHitD = radius;
     for (NSInteger i = (NSInteger)self.pins.count - 1; i >= 0; i--) {
         NSDictionary *p = self.pins[i];
         CGPoint pp = [self tileToViewPointX:[p[@"x"] intValue] y:[p[@"y"] intValue]];
@@ -1108,6 +1231,14 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
             hitIdx = i;
         }
     }
+    return hitIdx;
+}
+
+- (void)handleMapTap:(UITapGestureRecognizer *)gr {
+    CGPoint pt = [gr locationInView:self];
+    if (!CGRectContainsPoint(CGRectInset([self mapViewportRect], -2.0, -2.0), pt)) return;
+
+    NSInteger hitIdx = [self pinIndexNearPoint:pt within:(_mapZoom > 1.0 ? 7.5 : 13.5)];
     if (hitIdx >= 0) {
         NSDictionary *removed = self.pins[hitIdx];
         [self.pins removeObjectAtIndex:hitIdx];
@@ -1133,27 +1264,30 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
 }
 
 - (void)handleMapPan:(UIPanGestureRecognizer *)gr {
+    if (_mapPinch.state == UIGestureRecognizerStateBegan || _mapPinch.state == UIGestureRecognizerStateChanged) return;
     CGPoint pt = [gr locationInView:self];
+    CGPoint delta = [gr translationInView:self];
     if (gr.state == UIGestureRecognizerStateBegan) {
-        _draggingPinIdx = -1;
-        CGFloat bestD = 18.0;
-        for (NSInteger i = (NSInteger)self.pins.count - 1; i >= 0; i--) {
-            NSDictionary *p = self.pins[i];
-            CGPoint pp = [self tileToViewPointX:[p[@"x"] intValue] y:[p[@"y"] intValue]];
-            CGFloat d = hypot(pt.x - pp.x, pt.y - pp.y);
-            if (d < bestD) {
-                bestD = d;
-                _draggingPinIdx = i;
-            }
+        CGPoint start = CGPointMake(pt.x - delta.x, pt.y - delta.y);
+        _draggingPinIdx = [self pinIndexNearPoint:start within:(_mapZoom > 1.0 ? 10.0 : 18.0)];
+        if (_draggingPinIdx >= 0) {
+            _dragPreviewTile = [self viewPointToTile:pt];
+            [self setNeedsDisplay];
         }
+        [gr setTranslation:CGPointZero inView:self];
+    } else if (gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed) {
+        _draggingPinIdx = -1;
         [self setNeedsDisplay];
     } else if (gr.state == UIGestureRecognizerStateChanged) {
         if (_draggingPinIdx >= 0 && _draggingPinIdx < (NSInteger)self.pins.count) {
-            TileCoord liveTile = [self viewPointToTile:pt];
-            self.pins[_draggingPinIdx] = @{ @"x": @(liveTile.x), @"y": @(liveTile.y) };
+            _dragPreviewTile = [self viewPointToTile:pt];
+            [self setNeedsDisplay];
+        } else if (_mapZoom > 1.0) {
+            [self setMapOffsetClamped:CGPointMake(_mapOffset.x + delta.x, _mapOffset.y + delta.y)];
+            [gr setTranslation:CGPointZero inView:self];
             [self setNeedsDisplay];
         }
-    } else if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled) {
+    } else if (gr.state == UIGestureRecognizerStateEnded) {
         if (_draggingPinIdx >= 0 && _draggingPinIdx < (NSInteger)self.pins.count) {
             TileCoord rawTile = [self viewPointToTile:pt];
             TileCoord snapped = [self snapTileToWalkGrid:rawTile];
@@ -1171,12 +1305,23 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
     }
 }
 
+- (CGPoint)displayPointForPinAtIndex:(NSUInteger)index {
+    if ((NSInteger)index == _draggingPinIdx) {
+        return [self tileToViewPointX:_dragPreviewTile.x y:_dragPreviewTile.y];
+    }
+    NSDictionary *pin = self.pins[index];
+    return [self tileToViewPointX:[pin[@"x"] intValue] y:[pin[@"y"] intValue]];
+}
+
 - (void)drawRect:(CGRect)rect {
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;
 
+    CGRect viewport = [self mapViewportRect];
     CGRect r = [self mapPlotRect];
     int reqM = (self.mapId == 30) ? 51 : self.mapId;
+    CGContextSaveGState(ctx);
+    CGContextClipToRect(ctx, viewport);
 
     // 1. Nền bản đồ (ảnh địa hình thực nếu đã có cache / đang đứng trên map, hoặc khung radar)
     if (self.terrainImage) {
@@ -1203,57 +1348,27 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         CGContextStrokeRect(ctx, safeR);
     }
 
-    // 3. Vẽ lưới tọa độ 32 ô (trùng 100% X trái->phải, Y dưới->trên)
+    // Lưới chi tiết hơn khi phóng to. Nhãn trục nằm ngoài vùng cắt.
     [[UIColor colorWithWhite:1.0 alpha:0.15] setStroke];
     CGContextSetLineWidth(ctx, 0.5);
-    NSDictionary *tickAttr = @{
-        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:7.0 weight:UIFontWeightMedium],
-        NSForegroundColorAttributeName: [UIColor colorWithWhite:0.78 alpha:1.0]
-    };
-    for (int t = 0; t <= 256; t += 32) {
+    int gridStep = (_mapZoom >= 4.0) ? 8 : ((_mapZoom >= 2.0) ? 16 : 32);
+    for (int t = 0; t <= 256; t += gridStep) {
         int ct = (t > 255) ? 255 : t;
         CGPoint pxBot = [self tileToViewPointX:ct y:0];
-        CGPoint pxTop = [self tileToViewPointX:ct y:255];
-        CGContextMoveToPoint(ctx, pxBot.x, r.origin.y);
-        CGContextAddLineToPoint(ctx, pxBot.x, CGRectGetMaxY(r));
+        CGContextMoveToPoint(ctx, pxBot.x, CGRectGetMinY(viewport));
+        CGContextAddLineToPoint(ctx, pxBot.x, CGRectGetMaxY(viewport));
 
         CGPoint pyLeft = [self tileToViewPointX:0 y:ct];
-        CGContextMoveToPoint(ctx, r.origin.x, pyLeft.y);
-        CGContextAddLineToPoint(ctx, CGRectGetMaxX(r), pyLeft.y);
-
-        if (t % 64 == 0 || ct == 255) {
-            NSString *xs = [NSString stringWithFormat:@"%d", ct];
-            [xs drawAtPoint:CGPointMake(pxBot.x - 7, CGRectGetMaxY(r) + 2) withAttributes:tickAttr];
-            NSString *ys = [NSString stringWithFormat:@"%d", ct];
-            [ys drawAtPoint:CGPointMake(2, pyLeft.y - 4.5) withAttributes:tickAttr];
-        }
+        CGContextMoveToPoint(ctx, CGRectGetMinX(viewport), pyLeft.y);
+        CGContextAddLineToPoint(ctx, CGRectGetMaxX(viewport), pyLeft.y);
     }
     CGContextStrokePath(ctx);
 
-    // Viền khung bản đồ + Nhãn hướng Bắc/Nam/Tây/Đông & chiều trục X/Y
-    [[UIColor colorWithRed:0.35 green:0.65 blue:0.95 alpha:0.85] setStroke];
-    CGContextSetLineWidth(ctx, 1.0);
-    CGContextStrokeRect(ctx, r);
-
-    NSDictionary *axisAttr = @{
-        NSFontAttributeName: [UIFont boldSystemFontOfSize:7.5],
-        NSForegroundColorAttributeName: [UIColor colorWithRed:0.55 green:0.90 blue:1.0 alpha:1.0]
-    };
-    NSString *topAxis = [NSString stringWithFormat:@"▲ BẮC (Y=255)  |  %@  |  X: 0→255 ▶", rolRouteMapBaseName(reqM)];
-    [topAxis drawAtPoint:CGPointMake(r.origin.x + 2, 3) withAttributes:axisAttr];
-
-    // 4. Vẽ các điểm bãi quái tham khảo (chấm xanh lục mờ từ presets) giúp dễ định hướng ngay cả khi chưa qua map
+    // Chấm xanh mờ là mốc tuần tra từ các lộ trình có sẵn.
     [[UIColor colorWithRed:0.35 green:0.95 blue:0.55 alpha:0.35] setFill];
-    for (int p = 0; p < g_levelPatrolPresetCount; p++) {
-        NSString *pMap = [NSString stringWithUTF8String:g_levelPatrolPresets[p].mapName];
-        int pMid = getMapIndexFromName(pMap);
-        if (pMid == 30) pMid = 51;
-        if (pMid != reqM) continue;
-        for (int k = 0; k < g_levelPatrolPresets[p].pointCount; k++) {
-            TileCoord wp = g_levelPatrolPresets[p].points[k];
-            CGPoint pt = [self tileToViewPointX:wp.x y:wp.y];
-            CGContextFillEllipseInRect(ctx, CGRectMake(pt.x - 2.0, pt.y - 2.0, 4.0, 4.0));
-        }
+    for (TileCoord wp : _referencePoints) {
+        CGPoint pt = [self tileToViewPointX:wp.x y:wp.y];
+        CGContextFillEllipseInRect(ctx, CGRectMake(pt.x - 2.0, pt.y - 2.0, 4.0, 4.0));
     }
 
     // 5. Vẽ các cổng Warp của map (vàng kim) + NPC quan trọng (Amy / Lala / Alex / Herald)
@@ -1265,6 +1380,7 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         if (kRolRouteWarpGates[g].mapId != reqM) continue;
         TileCoord gp = kRolRouteWarpGates[g].landing;
         CGPoint pt = [self tileToViewPointX:gp.x y:gp.y];
+        if (!CGRectContainsPoint(CGRectInset(viewport, -4.0, -4.0), pt)) continue;
         [[UIColor colorWithRed:1.0 green:0.82 blue:0.15 alpha:1.0] setFill];
         CGContextFillEllipseInRect(ctx, CGRectMake(pt.x - 4.0, pt.y - 4.0, 8.0, 8.0));
         [[UIColor blackColor] setStroke];
@@ -1272,8 +1388,8 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         CGContextStrokeEllipseInRect(ctx, CGRectMake(pt.x - 4.0, pt.y - 4.0, 8.0, 8.0));
 
         NSString *gLbl = [NSString stringWithFormat:@"%s(%d,%d)", kRolRouteWarpGates[g].shortTag, gp.x, gp.y];
-        CGFloat lx = MIN(CGRectGetMaxX(r) - 52, MAX(r.origin.x + 2, pt.x + 5));
-        CGFloat ly = MIN(CGRectGetMaxY(r) - 11, MAX(r.origin.y + 2, pt.y - 6));
+        CGFloat lx = MIN(CGRectGetMaxX(viewport) - 52, MAX(viewport.origin.x + 2, pt.x + 5));
+        CGFloat ly = MIN(CGRectGetMaxY(viewport) - 11, MAX(viewport.origin.y + 2, pt.y - 6));
         [gLbl drawAtPoint:CGPointMake(lx, ly) withAttributes:gateAttr];
     }
 
@@ -1319,7 +1435,7 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         CGFloat dash[2] = { 3.0, 3.0 };
         CGContextSetLineDash(ctx, 0, dash, 2);
         for (NSUInteger i = 0; i < self.pins.count; i++) {
-            CGPoint pt = [self tileToViewPointX:[self.pins[i][@"x"] intValue] y:[self.pins[i][@"y"] intValue]];
+            CGPoint pt = [self displayPointForPinAtIndex:i];
             if (i == 0) CGContextMoveToPoint(ctx, pt.x, pt.y);
             else CGContextAddLineToPoint(ctx, pt.x, pt.y);
         }
@@ -1332,9 +1448,8 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         NSForegroundColorAttributeName: [UIColor whiteColor]
     };
     for (NSUInteger i = 0; i < self.pins.count; i++) {
-        int px = [self.pins[i][@"x"] intValue];
-        int py = [self.pins[i][@"y"] intValue];
-        CGPoint pt = [self tileToViewPointX:px y:py];
+        CGPoint pt = [self displayPointForPinAtIndex:i];
+        if (!CGRectContainsPoint(CGRectInset(viewport, -12.0, -12.0), pt)) continue;
         BOOL isDragging = ((NSInteger)i == _draggingPinIdx);
         if (isDragging) {
             [[UIColor colorWithRed:1.0 green:0.85 blue:0.15 alpha:0.45] setFill];
@@ -1353,6 +1468,37 @@ static UIImage *rolBuildTerrainImageFromGrid(const uint8_t grid[128 * 128], int 
         CGSize sz = [numStr sizeWithAttributes:pinNumAttr];
         [numStr drawAtPoint:CGPointMake(pt.x - sz.width * 0.5, pt.y - sz.height * 0.5) withAttributes:pinNumAttr];
     }
+    CGContextRestoreGState(ctx);
+
+    [[UIColor colorWithRed:0.35 green:0.65 blue:0.95 alpha:0.85] setStroke];
+    CGContextSetLineWidth(ctx, 1.0);
+    CGContextStrokeRect(ctx, viewport);
+
+    NSDictionary *tickAttr = @{
+        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:8.0 weight:UIFontWeightMedium],
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:0.78 alpha:1.0]
+    };
+    for (int t = 0; t <= 256; t += 2 * gridStep) {
+        int coord = MIN(t, 255);
+        CGPoint position = [self tileToViewPointX:coord y:coord];
+        NSString *label = [NSString stringWithFormat:@"%d", coord];
+        if (position.x >= CGRectGetMinX(viewport) && position.x <= CGRectGetMaxX(viewport)) {
+            [label drawAtPoint:CGPointMake(position.x - 7.0, CGRectGetMaxY(viewport) + 2.0) withAttributes:tickAttr];
+        }
+        if (position.y >= CGRectGetMinY(viewport) && position.y <= CGRectGetMaxY(viewport)) {
+            [label drawAtPoint:CGPointMake(CGRectGetMinX(viewport) - 20.0, position.y - 5.0) withAttributes:tickAttr];
+        }
+    }
+
+    NSDictionary *titleAttr = @{
+        NSFontAttributeName: [UIFont boldSystemFontOfSize:9.0],
+        NSForegroundColorAttributeName: [UIColor colorWithRed:0.55 green:0.90 blue:1.0 alpha:1.0]
+    };
+    NSString *mapTitle = [NSString stringWithFormat:@"%@ · Bắc ↑", rolRouteMapBaseName(reqM)];
+    [mapTitle drawAtPoint:CGPointMake(9.0, 6.0) withAttributes:titleAttr];
+    [@"Chụm hai ngón để đổi độ phóng" drawAtPoint:CGPointMake(9.0, 19.0) withAttributes:tickAttr];
+    [@"Xanh mờ là mốc tuần tra · Chấm viền trắng là nhân vật"
+        drawAtPoint:CGPointMake(9.0, CGRectGetMaxY(self.bounds) - 13.0) withAttributes:tickAttr];
 }
 @end
 
@@ -1471,7 +1617,7 @@ static bool rolParseRouteCoordinate(NSString *text, int *value) {
     _lblLastAction = [[UILabel alloc] initWithFrame:CGRectMake(sx, y, swIn, 16)];
     _lblLastAction.font = [UIFont systemFontOfSize:7.5 weight:UIFontWeightMedium];
     _lblLastAction.textColor = [UIColor colorWithRed:0.45 green:0.95 blue:0.65 alpha:1.0];
-    _lblLastAction.text = @"Chạm trống: Ghim | Chạm ghim: Xóa | Kéo: Dời";
+    _lblLastAction.text = @"Chạm để ghim hoặc xóa, kéo để dời ghim";
     [card addSubview:_lblLastAction];
     y += 18;
 
