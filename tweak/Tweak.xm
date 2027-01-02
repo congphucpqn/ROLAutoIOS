@@ -37685,6 +37685,81 @@ static bool ROL_SafeHook(void *target, void *hook, void **orig, const char *name
     return true;
 }
 
+using SkillBuffVisual = void (*)(int, UnityVector3, float, void *, void *, int, int, const MethodInfo *);
+static SkillBuffVisual orig_SkillFx_PlayBuff = NULL;
+static SkillBuffVisual orig_SkillFx_PlayBuffNow = NULL;
+
+static bool suppressFortitudeVisual(int baseSkill) {
+    constexpr int kGreaterFortitudeSkill = 48;
+    if (baseSkill != kGreaterFortitudeSkill) return false;
+    static CFTimeInterval lastLog = -10.0;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - lastLog >= 5.0) {
+        lastLog = now;
+        ROL_Log(@"[ROL Fortitude] Bỏ qua hiệu ứng hình ảnh gồng máu trên máy RAM thấp (skill %d).", baseSkill);
+    }
+    return true;
+}
+
+static void hook_SkillFx_PlayBuff(int baseSkill, UnityVector3 feet, float height, void *follow,
+                                 void *ownerBones, int weaponR, int weaponL, const MethodInfo *method) {
+    if (!suppressFortitudeVisual(baseSkill)) {
+        orig_SkillFx_PlayBuff(baseSkill, feet, height, follow, ownerBones, weaponR, weaponL, method);
+    }
+}
+
+static void hook_SkillFx_PlayBuffNow(int baseSkill, UnityVector3 feet, float height, void *follow,
+                                    void *ownerBones, int weaponR, int weaponL, const MethodInfo *method) {
+    if (!suppressFortitudeVisual(baseSkill)) {
+        orig_SkillFx_PlayBuffNow(baseSkill, feet, height, follow, ownerBones, weaponR, weaponL, method);
+    }
+}
+
+static void installFortitudeVisualGuard(const Il2CppImage *image) {
+    if (!g_isLegacyLowRamDevice || !p_il2cpp_method_get_param || !p_il2cpp_type_get_name) return;
+    Il2CppClass *skillFx = p_il2cpp_class_from_name(image, "WorldOfMu.World", "SkillFx");
+    if (!skillFx) return;
+
+    auto getFlags = (uint32_t (*)(const MethodInfo *, uint32_t *))dlsym(RTLD_DEFAULT, "il2cpp_method_get_flags");
+    auto getReturnType = (const void *(*)(const MethodInfo *))dlsym(RTLD_DEFAULT, "il2cpp_method_get_return_type");
+    auto freeTypeName = (void (*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_free");
+    if (!getFlags || !getReturnType || !freeTypeName) return;
+
+    // Chỉ chặn hai điểm vẽ, sau khi đã xác nhận đúng chữ ký trên bản game đang chạy.
+    static const char *const parameters[] = {"System.Int32", "UnityEngine.Vector3", "System.Single",
+        "UnityEngine.Transform", "UnityEngine.Transform[]", "System.Int32", "System.Int32"};
+    auto hasType = [freeTypeName](const void *type, const char *expected) {
+        if (!type) return false;
+        char *name = p_il2cpp_type_get_name(type);
+        if (!name) return false;
+        bool matches = strcmp(name, expected) == 0;
+        freeTypeName(name);
+        return matches;
+    };
+    auto findVisualMethod = [&](const char *name) -> void * {
+        const MethodInfo *method = p_il2cpp_class_get_method_from_name(skillFx, name, 7);
+        constexpr uint32_t kStaticMethod = 0x0010;
+        uint32_t implFlags = 0;
+        if (!method || !(getFlags(method, &implFlags) & kStaticMethod) ||
+            !hasType(getReturnType(method), "System.Void")) return NULL;
+        for (uint32_t i = 0; i < 7; ++i) {
+            if (!hasType(p_il2cpp_method_get_param(method, i), parameters[i])) return NULL;
+        }
+        return *(void **)method;
+    };
+
+    void *queuedVisual = findVisualMethod("PlayBuff");
+    void *immediateVisual = findVisualMethod("PlayBuffNow");
+    ROL_SafeHook(queuedVisual, (void *)hook_SkillFx_PlayBuff,
+                 (void **)&orig_SkillFx_PlayBuff, "SkillFx.PlayBuff");
+    if (immediateVisual != queuedVisual) {
+        ROL_SafeHook(immediateVisual, (void *)hook_SkillFx_PlayBuffNow,
+                     (void **)&orig_SkillFx_PlayBuffNow, "SkillFx.PlayBuffNow");
+    }
+    ROL_Log(@"[ROL Fortitude] Bộ lọc hình ảnh trên máy RAM thấp: PlayBuff=%d PlayBuffNow=%d.",
+            orig_SkillFx_PlayBuff != NULL, orig_SkillFx_PlayBuffNow != NULL);
+}
+
 static BOOL setup_game_hooks() {
     if (g_hooks_installed) return YES;
     if (!init_il2cpp_runtime()) {
@@ -37703,6 +37778,8 @@ static BOOL setup_game_hooks() {
         ROL_Log(@"[ROLAuto] Class WorldOfMu.World.GameBootstrap not found.");
         return NO;
     }
+
+    installFortitudeVisualGuard(image);
     
     // Resolve and Hook Awake Method
     const MethodInfo *mAwake = p_il2cpp_class_get_method_from_name(bootstrapClass, "Awake", 0);
