@@ -26413,7 +26413,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     if (cfg.customSavedRoutes.count > 0) {
         int maxSoFar = 0;
         for (NSDictionary *r in cfg.customSavedRoutes) {
-            if (![rolRouteClassCodeFromDict(r) isEqualToString:_editorClassCode]) continue;
+            if (rolIsBuiltinAutoRoute(r) || ![rolRouteClassCodeFromDict(r) isEqualToString:_editorClassCode]) continue;
             if (r[@"max_level"] != nil) {
                 int mx = [r[@"max_level"] intValue];
                 if (mx > maxSoFar) maxSoFar = mx;
@@ -26612,12 +26612,12 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         return;
     }
 
-    // Kiểm tra chặt chẽ trùng Class + trùng khoảng Level với BẤT KỲ lộ trình nào đang có (cả [Auto] lẫn [Thủ công])!
+    // Kiểm tra chồng cấp giữa các lộ trình thủ công của cùng class.
     NSDictionary *conflict = rolFindConflictingSavedRoute(cfg, _editorClassCode, minLv, maxLv, _editingRouteId);
     if (conflict) {
         NSString *conflictDesc = rolFormatSavedRouteDisplayTitle(conflict);
         NSString *msg = [NSString stringWithFormat:
-                         @"Lộ trình mới [%@] Lv %d–%d bị TRÙNG khoảng level với lộ trình đang có:\n\n• %@\n\nĐể tool không bị chọn nhầm giữa 2 lộ trình trùng điều kiện, vui lòng sửa lại [Từ Lv – Đến Lv] (hoặc xóa/sửa lộ trình bị trùng trước) rồi bấm Lưu lại!",
+                         @"Lộ trình mới [%@] Lv %d–%d trùng khoảng cấp với lộ trình thủ công đang có:\n\n• %@\n\nSửa khoảng cấp rồi lưu lại.",
                          _editorClassCode, minLv, maxLv, conflictDesc];
         self.statusLabel.text = [NSString stringWithFormat:@"⛔ Trùng Lv %d–%d của [%@] với %@", minLv, maxLv, _editorClassCode, conflictDesc];
         ROL_Log(@"[ROLAuto Route] ⛔ Chặn lưu lộ trình trùng điều kiện: [%@] Lv %d-%d trùng với %@", _editorClassCode, minLv, maxLv, conflictDesc);

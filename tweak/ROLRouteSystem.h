@@ -267,7 +267,7 @@ static void rolResolveBestWarpForWaypoints(int mapId,
     if (outMinDist) *outMinDist = (bestDist < 1e8f) ? bestDist : 0.0f;
 }
 
-// Kiểm tra xem (classCode, minLv..maxLv) có bị trùng khoảng level với bất kỳ lộ trình nào khác cùng Class không
+// Lộ trình thủ công cùng class không được chồng cấp. Lộ trình Auto vẫn là tuyến dự phòng.
 static NSDictionary *rolFindConflictingSavedRoute(ROLSettings *cfg,
                                                   NSString *classCode,
                                                   int minLv,
@@ -282,6 +282,7 @@ static NSDictionary *rolFindConflictingSavedRoute(ROLSettings *cfg,
     }
     for (NSDictionary *r in routesSnap) {
         if (![r isKindOfClass:[NSDictionary class]]) continue;
+        if (rolIsBuiltinAutoRoute(r)) continue;
         NSString *rId = r[@"id"];
         if (excludeRouteId.length > 0 && [rId isKindOfClass:[NSString class]] && [rId isEqualToString:excludeRouteId]) {
             continue;
@@ -1515,6 +1516,31 @@ static bool rolParseRouteCoordinate(NSString *text, int *value) {
     return true;
 }
 
+static int rolFindMapTemplatePreset(int mapId, int minLevel, int maxLevel) {
+    if (mapId == 30) mapId = 51;
+    int bestIndex = -1;
+    int bestOverlap = 0;
+    int bestMidpointDistance = 0;
+    for (int i = 0; i < g_levelPatrolPresetCount; i++) {
+        const ROLLevelPatrolPreset &preset = g_levelPatrolPresets[i];
+        if (preset.pointCount <= 0) continue;
+        int presetMap = getMapIndexFromName([NSString stringWithUTF8String:preset.mapName]);
+        if (presetMap == 30) presetMap = 51;
+        if (presetMap != mapId) continue;
+
+        // Giá trị âm cho biết mẫu nằm ngoài khoảng cấp và cách khoảng đó bao xa.
+        int overlap = MIN(maxLevel, preset.maxLevel) - MAX(minLevel, preset.minLevel) + 1;
+        int midpointDistance = abs(minLevel + maxLevel - preset.minLevel - preset.maxLevel);
+        if (bestIndex < 0 || overlap > bestOverlap ||
+            (overlap == bestOverlap && midpointDistance < bestMidpointDistance)) {
+            bestIndex = i;
+            bestOverlap = overlap;
+            bestMidpointDistance = midpointDistance;
+        }
+    }
+    return bestIndex;
+}
+
 @interface ROLRouteMapPickerView : UIView
 @property (nonatomic, assign) int mapId;
 @property (nonatomic, assign) int minLevel;
@@ -1666,7 +1692,8 @@ static bool rolParseRouteCoordinate(NSString *text, int *value) {
     y += tvH + 6.0;
 
     UIButton *btnPinHere = [UIButton buttonWithType:UIButtonTypeSystem];
-    btnPinHere.frame = CGRectMake(sx, y, swIn, 23);
+    CGFloat templateWidth = 56.0;
+    btnPinHere.frame = CGRectMake(sx, y, swIn - templateWidth - 4.0, 23);
     btnPinHere.backgroundColor = [UIColor colorWithRed:0.12 green:0.55 blue:0.32 alpha:1.0];
     btnPinHere.layer.cornerRadius = 5.0;
     [btnPinHere setTitle:@"📍 Ghim chỗ đang đứng" forState:UIControlStateNormal];
@@ -1674,6 +1701,17 @@ static bool rolParseRouteCoordinate(NSString *text, int *value) {
     btnPinHere.titleLabel.font = [UIFont boldSystemFontOfSize:8.5];
     [btnPinHere addTarget:self action:@selector(pinCurrentPosTapped) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:btnPinHere];
+
+    UIButton *btnTemplate = [UIButton buttonWithType:UIButtonTypeSystem];
+    btnTemplate.frame = CGRectMake(sx + swIn - templateWidth, y, templateWidth, 23);
+    btnTemplate.backgroundColor = [UIColor colorWithRed:0.34 green:0.33 blue:0.68 alpha:1.0];
+    btnTemplate.layer.cornerRadius = 5.0;
+    btnTemplate.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
+    [btnTemplate setTitle:@"Mẫu" forState:UIControlStateNormal];
+    [btnTemplate setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    btnTemplate.accessibilityHint = @"Thêm lộ trình gợi ý của map vào các điểm đang ghim";
+    [btnTemplate addTarget:self action:@selector(addTemplateTapped) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:btnTemplate];
     y += 27;
 
     CGFloat thirdW = floor((swIn - 6.0) / 3.0);
@@ -1741,7 +1779,7 @@ static bool rolParseRouteCoordinate(NSString *text, int *value) {
                          gateName ?: rolRouteMapBaseName(self.mapId), gatePt.x, gatePt.y, (unsigned long)_canvas.pins.count];
 
     if (_canvas.pins.count == 0) {
-        _tvPins.text = @"Chưa ghim điểm nào.\nChạm bản đồ hoặc nhập X và Y để thêm điểm.";
+        _tvPins.text = @"Chưa ghim điểm nào.\nChạm map, nhập X và Y hoặc bấm Mẫu.";
     } else {
         NSMutableString *ms = [NSMutableString string];
         for (NSUInteger i = 0; i < _canvas.pins.count; i++) {
@@ -1751,6 +1789,31 @@ static bool rolParseRouteCoordinate(NSString *text, int *value) {
         }
         _tvPins.text = ms;
     }
+}
+
+- (void)addTemplateTapped {
+    int presetIndex = rolFindMapTemplatePreset(self.mapId, self.minLevel, self.maxLevel);
+    if (presetIndex < 0) {
+        [self refreshSidebarWithAction:@"Map này chưa có lộ trình mẫu."];
+        return;
+    }
+
+    NSArray<NSDictionary *> *templatePins = rolBuildWaypointsForV3Spec(presetIndex);
+    NSMutableArray<NSDictionary *> *pins = _canvas.pins;
+    for (NSUInteger i = 0; i + templatePins.count <= pins.count; i++) {
+        if ([pins[i] isEqual:templatePins.firstObject] &&
+            [[pins subarrayWithRange:NSMakeRange(i, templatePins.count)] isEqualToArray:templatePins]) {
+            [self refreshSidebarWithAction:@"Lộ trình đã có mẫu này."];
+            return;
+        }
+    }
+
+    NSUInteger start = [pins.lastObject isEqual:templatePins.firstObject] ? 1 : 0;
+    NSRange added = NSMakeRange(start, templatePins.count - start);
+    [pins addObjectsFromArray:[templatePins subarrayWithRange:added]];
+    [_canvas setNeedsDisplay];
+    [self refreshSidebarWithAction:[NSString stringWithFormat:@"Đã thêm %lu điểm từ mẫu %s", (unsigned long)added.length,
+                                    g_levelPatrolPresets[presetIndex].shortLabel]];
 }
 
 - (void)addManualCoordinateTapped {
