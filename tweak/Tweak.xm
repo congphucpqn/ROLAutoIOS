@@ -419,7 +419,6 @@ static size_t g_offset_login_pickupRefusedOwned = 0x7c8;
 static size_t g_offset_login_pickupRefusedPending = 0x7c9;
 static size_t g_offset_login_lootLockedTick = 0x7cc;
 
-static bool s_postWarpHelperRestartPending = false;
 
 static inline bool isHelperActive(void *self) {
     if (!self) return false;
@@ -6840,9 +6839,7 @@ static void executeWarp(void *bootstrap, int moveIndex) {
     s_lastBotWarpIssuedAt = nowWarp;
     s_lastBotWarpMoveIdx = moveIndex;
     s_lastWarpTime = nowWarp;
-    s_postWarpHelperRestartPending = true;
     g_remoteCmdWarp = NO;
-    clearBootstrapTargetLock(bootstrap);
     @try {
         if (GameBootstrap_SendWarpRequest) {
             GameBootstrap_SendWarpRequest(bootstrap, moveIndex);
@@ -8502,208 +8499,6 @@ static inline void clearBootstrapTargetLock(void *bootstrap) {
     if (g_offset_helperTarget > 0) *(int32_t *)((uintptr_t)bootstrap + g_offset_helperTarget) = -1;
 }
 
-// ==============================================================================
-// CHỐNG QUÁI LAG HIỂN THỊ (DESYNC / GHOST MONSTER GUARD - 100% TRÊN LUỒNG UNITY, ZERO SEND HOOKS):
-// - Theo dõi trực tiếp mục tiêu khóa hiện tại (_helperTarget/_pendingTarget) + trạng thái đang đánh (IsAttacking/_helperWasAttacking)
-// - Mỗi ~0.75s đánh liên tiếp vào CÙNG 1 quái sống tại cùng 1 chỗ = 1 nhịp skill (reset ngay khi quái chết hoặc nhân vật di chuyển >= 2 ô)
-// - Mốc 6 lần skill chưa chết -> Dịch chuyển 3-4 ô nhử quái đuổi theo đồng bộ vị trí, rồi quay lại giết!
-// - Mốc 10 lần skill không chết -> Bỏ qua mục tiêu lag 20s & đổi ngay sang mục tiêu khác!
-// ==============================================================================
-struct ROLDesyncEntry {
-    int key;
-    double until;
-};
-static volatile double s_desyncUnityNow = 0.0;
-static ROLDesyncEntry s_desyncBlacklist[16] = {};
-static int s_desyncLastMap = -1;
-static int s_desyncTrackKey = -1;
-static int s_desyncHitCount = 0;
-static double s_desyncLastPulseAt = 0.0;
-static TileCoord s_desyncTrackHeroCoord = { 0, 0 };
-static bool s_desyncLureDoneForTrack = false;
-static bool s_desyncLureRequested = false;
-static int s_desyncLureMobKey = -1;
-static bool s_desyncLureActive = false;
-static TileCoord s_desyncLureTarget = { 0, 0 };
-static double s_desyncLureUntil = 0.0;
-static bool s_desyncNeedTargetSwitch = false;
-static int s_desyncSwitchFromKey = -1;
-
-static inline void rolResetDesyncGuardForMap(int curMap) {
-    if (curMap >= 0 && curMap != s_desyncLastMap) {
-        s_desyncLastMap = curMap;
-        memset(s_desyncBlacklist, 0, sizeof(s_desyncBlacklist));
-        s_desyncTrackKey = -1;
-        s_desyncHitCount = 0;
-        s_desyncLastPulseAt = 0.0;
-        s_desyncTrackHeroCoord = { 0, 0 };
-        s_desyncLureDoneForTrack = false;
-        s_desyncLureRequested = false;
-        s_desyncLureMobKey = -1;
-        s_desyncLureActive = false;
-        s_desyncNeedTargetSwitch = false;
-        s_desyncSwitchFromKey = -1;
-    }
-}
-
-static inline int rolGetLockedMonsterKey(void *bootstrap) {
-    if (!bootstrap || (uintptr_t)bootstrap < 0x100000000) return -1;
-    if (g_offset_helperTarget > 0) {
-        int hk = *(int32_t *)((uintptr_t)bootstrap + g_offset_helperTarget);
-        if (hk >= 0) return hk;
-    }
-    if (g_offset_pendingTarget > 0) {
-        int pk = *(int32_t *)((uintptr_t)bootstrap + g_offset_pendingTarget);
-        if (pk >= 0) return pk;
-    }
-    return -1;
-}
-
-static inline bool rolIsDesyncBlacklistedFast(int key) {
-    if (key < 0) return false;
-    double now = s_desyncUnityNow;
-    if (now <= 0.0) return false;
-    if (s_desyncLureActive && key == s_desyncLureMobKey && now < s_desyncLureUntil) {
-        return true;
-    }
-    for (int i = 0; i < 16; ++i) {
-        if (s_desyncBlacklist[i].key == key && s_desyncBlacklist[i].until > now) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static inline void rolEnqueueDesyncHitFast(int targetKey) {
-    (void)targetKey;
-}
-
-static inline void rolBlacklistDesyncTarget(int key, double now, double durationSec) {
-    if (key < 0) return;
-    int emptySlot = -1, oldestSlot = 0;
-    double oldestUntil = 1e18;
-    for (int i = 0; i < 16; ++i) {
-        if (s_desyncBlacklist[i].key == key) {
-            s_desyncBlacklist[i].until = now + durationSec;
-            return;
-        }
-        if (s_desyncBlacklist[i].until <= now && emptySlot < 0) {
-            emptySlot = i;
-        }
-        if (s_desyncBlacklist[i].until < oldestUntil) {
-            oldestUntil = s_desyncBlacklist[i].until;
-            oldestSlot = i;
-        }
-    }
-    int slot = (emptySlot >= 0) ? emptySlot : oldestSlot;
-    s_desyncBlacklist[slot].key = key;
-    s_desyncBlacklist[slot].until = now + durationSec;
-}
-
-static void rolTickDesyncGuardOnUnityThread(void *bootstrap, TileCoord heroCoord, double now) {
-    if (!bootstrap || (uintptr_t)bootstrap < 0x100000000 || s_desyncLureActive) return;
-    int targetKey = rolGetLockedMonsterKey(bootstrap);
-    if (targetKey < 0) {
-        if (s_desyncTrackKey >= 0 && (now - s_desyncLastPulseAt) > 2.5) {
-            s_desyncTrackKey = -1;
-            s_desyncHitCount = 0;
-            s_desyncLureDoneForTrack = false;
-        }
-        return;
-    }
-    if (rolIsDesyncBlacklistedFast(targetKey)) {
-        clearBootstrapTargetLock(bootstrap);
-        s_desyncSwitchFromKey = targetKey;
-        s_desyncNeedTargetSwitch = true;
-        return;
-    }
-    void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcs) : NULL;
-    if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
-        if (NpcManager_IsPlayerIndex && NpcManager_IsPlayerIndex(npcMgr, targetKey)) return;
-        if (NpcManager_IsTownNpc && NpcManager_IsTownNpc(npcMgr, targetKey)) return;
-        if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, targetKey)) {
-            if (s_desyncTrackKey == targetKey) {
-                s_desyncTrackKey = -1;
-                s_desyncHitCount = 0;
-                s_desyncLureDoneForTrack = false;
-            }
-            return;
-        }
-    }
-    void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
-    bool isPlrAtk = (player && PlayerController_get_IsAttacking) ? PlayerController_get_IsAttacking(player) : false;
-    bool hlpWasAtk = (g_offset_helperWasAttacking > 0) ? (*(uint8_t *)((uintptr_t)bootstrap + g_offset_helperWasAttacking) != 0) : false;
-    bool isMoving = (player && PlayerController_get_IsMoving) ? PlayerController_get_IsMoving(player) : false;
-    if ((!isPlrAtk && !hlpWasAtk) || isMoving) return;
-
-    int movedDx = abs(heroCoord.x - s_desyncTrackHeroCoord.x);
-    int movedDy = abs(heroCoord.y - s_desyncTrackHeroCoord.y);
-    if (s_desyncTrackKey != targetKey || (now - s_desyncLastPulseAt) > 4.5 ||
-        (s_desyncTrackHeroCoord.x > 0 && (movedDx >= 2 || movedDy >= 2))) {
-        s_desyncTrackKey = targetKey;
-        s_desyncHitCount = 1;
-        s_desyncLastPulseAt = now;
-        s_desyncTrackHeroCoord = heroCoord;
-        s_desyncLureDoneForTrack = false;
-        return;
-    }
-    if (now - s_desyncLastPulseAt < 0.75) return;
-    s_desyncLastPulseAt = now;
-    s_desyncHitCount++;
-
-    if (s_desyncHitCount == 6 && !s_desyncLureDoneForTrack) {
-        s_desyncLureDoneForTrack = true;
-        s_desyncLureMobKey = targetKey;
-        s_desyncLureRequested = true;
-        ROL_Log(@"[ROLAuto DesyncGuard] 👻 Đánh mục tiêu key=%d đã 6 nhịp chưa chết -> Dịch 3-4 ô nhử quái đuổi theo đồng bộ vị trí!", targetKey);
-    } else if (s_desyncHitCount >= 10) {
-        rolBlacklistDesyncTarget(targetKey, now, 20.0);
-        clearBootstrapTargetLock(bootstrap);
-        s_desyncSwitchFromKey = targetKey;
-        s_desyncNeedTargetSwitch = true;
-        s_desyncTrackKey = -1;
-        s_desyncHitCount = 0;
-        s_desyncLureDoneForTrack = false;
-        ROL_Log(@"[ROLAuto DesyncGuard] 🔄 Đánh mục tiêu key=%d đủ 10 nhịp không chết -> Bỏ qua 20s & đổi mục tiêu khác!", targetKey);
-    }
-}
-
-static int rolFindAlternateMonsterKey(void *bootstrap, int excludeKey, TileCoord heroCoord) {
-    if (!bootstrap || (uintptr_t)bootstrap < 0x100000000 || g_offset_npcs == 0) return -1;
-    void *npcMgr = *(void **)((uintptr_t)bootstrap + g_offset_npcs);
-    if (!npcMgr || (uintptr_t)npcMgr < 0x100000000) return -1;
-    void *dict = *(void **)((uintptr_t)npcMgr + 0x60);
-    if (!dict || (uintptr_t)dict < 0x100000000) return -1;
-    int count = *(int *)((uintptr_t)dict + 0x20);
-    void *entries = *(void **)((uintptr_t)dict + 0x18);
-    if (!entries || (uintptr_t)entries < 0x100000000 || count <= 0 || count > 3000) return -1;
-
-    int bestKey = -1;
-    float bestDist = 11.5f;
-    for (int i = 0; i < count; ++i) {
-        uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
-        if (*(int *)entry < 0) continue;
-        int key = *(int *)(entry + 8);
-        if (key < 0 || key == excludeKey || rolIsDesyncBlacklistedFast(key)) continue;
-        if (NpcManager_IsPlayerIndex && NpcManager_IsPlayerIndex(npcMgr, key)) continue;
-        if (NpcManager_IsTownNpc && NpcManager_IsTownNpc(npcMgr, key)) continue;
-        if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, key)) continue;
-        if (isSummonMonsterEntity(npcMgr, key, -1)) continue;
-        int mt = NpcManager_MonTypeOf ? NpcManager_MonTypeOf(npcMgr, key) : -1;
-        if (mt >= 100 && mt <= 106) continue;
-        if (NpcManager_IsMonster && !NpcManager_IsMonster(npcMgr, key)) continue;
-        int tx = 0, ty = 0;
-        if (NpcManager_TryGetTile && NpcManager_TryGetTile(npcMgr, key, &tx, &ty) && tx > 0 && ty > 0) {
-            float d = hypotf((float)(tx - heroCoord.x), (float)(ty - heroCoord.y));
-            if (d < bestDist) {
-                bestDist = d;
-                bestKey = key;
-            }
-        }
-    }
-    return bestKey;
-}
-
 static inline bool isSummonKeyFromBootstrap(void *bootstrap, int key) {
     if (!bootstrap || (uintptr_t)bootstrap < 0x100000000 || key < 0 || g_offset_npcs == 0) return false;
     void *npcMgr = *(void **)((uintptr_t)bootstrap + g_offset_npcs);
@@ -8712,7 +8507,7 @@ static inline bool isSummonKeyFromBootstrap(void *bootstrap, int key) {
 
 static void (*orig_GameBootstrap_HelperEngage)(void *self, int targetKey, const void *method) = NULL;
 static void hook_GameBootstrap_HelperEngage(void *self, int targetKey, const void *method) {
-    if (targetKey >= 0 && (rolIsDesyncBlacklistedFast(targetKey) || isSummonKeyFromBootstrap(self, targetKey))) {
+    if (targetKey >= 0 && isSummonKeyFromBootstrap(self, targetKey)) {
         clearBootstrapTargetLock(self);
         return;
     }
@@ -8721,7 +8516,7 @@ static void hook_GameBootstrap_HelperEngage(void *self, int targetKey, const voi
 
 static void (*orig_GameBootstrap_ArmMonsterLock)(void *self, int target, UnityVector3 pos, const void *method) = NULL;
 static void hook_GameBootstrap_ArmMonsterLock(void *self, int target, UnityVector3 pos, const void *method) {
-    if (target >= 0 && (rolIsDesyncBlacklistedFast(target) || isSummonKeyFromBootstrap(self, target))) {
+    if (target >= 0 && isSummonKeyFromBootstrap(self, target)) {
         clearBootstrapTargetLock(self);
         return;
     }
@@ -8730,10 +8525,6 @@ static void hook_GameBootstrap_ArmMonsterLock(void *self, int target, UnityVecto
 
 static void (*orig_MuLoginClient_SendAttack)(void *client, int targetKey, int arg2, int arg3, const void *method) = NULL;
 static void hook_MuLoginClient_SendAttack(void *client, int targetKey, int arg2, int arg3, const void *method) {
-    if (s_sendAttackParamCount >= 1 && targetKey >= 0 && rolIsDesyncBlacklistedFast(targetKey)) {
-        if (g_bootstrapInstance) clearBootstrapTargetLock(g_bootstrapInstance);
-        return;
-    }
     if (s_sendAttackParamCount >= 1 && targetKey >= 0 && g_bootstrapInstance && isSummonKeyFromBootstrap(g_bootstrapInstance, targetKey)) {
         clearBootstrapTargetLock(g_bootstrapInstance);
         static NSTimeInterval s_lastSummonAtkBlockLog = 0;
@@ -8746,17 +8537,12 @@ static void hook_MuLoginClient_SendAttack(void *client, int targetKey, int arg2,
     }
     uint64_t sig = ((uint64_t)(uint32_t)targetKey << 16) ^ ((uint64_t)(uint32_t)arg2 << 4) ^ (uint64_t)(uint32_t)arg3;
     if (!rolPacketGuardAllow(ROLPktAttack, sig, true)) return;
-    rolEnqueueDesyncHitFast((s_sendAttackParamCount >= 1) ? targetKey : -1);
     emitCorrelatedHumanInput(0, 0.0f, 0.0f);
     if (orig_MuLoginClient_SendAttack) orig_MuLoginClient_SendAttack(client, targetKey, arg2, arg3, method);
 }
 
 static void (*orig_MuLoginClient_SendSkill)(void *client, int skillId, int targetKey, int arg3, const void *method) = NULL;
 static void hook_MuLoginClient_SendSkill(void *client, int skillId, int targetKey, int arg3, const void *method) {
-    if (s_sendSkillParamCount >= 2 && targetKey >= 0 && rolIsDesyncBlacklistedFast(targetKey)) {
-        if (g_bootstrapInstance) clearBootstrapTargetLock(g_bootstrapInstance);
-        return;
-    }
     if (s_sendSkillParamCount >= 2 && targetKey >= 0 && g_bootstrapInstance && isSummonKeyFromBootstrap(g_bootstrapInstance, targetKey)) {
         clearBootstrapTargetLock(g_bootstrapInstance);
         static NSTimeInterval s_lastSummonSkillBlockLog = 0;
@@ -8769,7 +8555,6 @@ static void hook_MuLoginClient_SendSkill(void *client, int skillId, int targetKe
     }
     uint64_t sig = ((uint64_t)(uint32_t)skillId << 32) ^ ((uint64_t)(uint32_t)targetKey << 8) ^ (uint64_t)(uint32_t)arg3;
     if (!rolPacketGuardAllow(ROLPktSkill, sig, true)) return;
-    rolEnqueueDesyncHitFast((s_sendSkillParamCount >= 2) ? targetKey : -1);
     emitCorrelatedHumanInput(0, 0.0f, 0.0f);
     if (orig_MuLoginClient_SendSkill) orig_MuLoginClient_SendSkill(client, skillId, targetKey, arg3, method);
 }
@@ -8865,14 +8650,8 @@ static void hook_MuLoginClient_SendItemUse(void *client, uintptr_t a1, uintptr_t
 
 static void (*orig_MuLoginClient_SendDurationSkill)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, void *methodInfo) = NULL;
 static void hook_MuLoginClient_SendDurationSkill(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, void *methodInfo) {
-    int lockedKey = rolGetLockedMonsterKey(g_bootstrapInstance);
-    if (lockedKey >= 0 && rolIsDesyncBlacklistedFast(lockedKey)) {
-        if (g_bootstrapInstance) clearBootstrapTargetLock(g_bootstrapInstance);
-        return;
-    }
     uint64_t sig = ((uint64_t)(a1 & 0xFFFFu) << 24) ^ ((uint64_t)(a2 & 0xFFFu) << 12) ^ (uint64_t)(a3 & 0xFFFu);
     if (!rolPacketGuardAllow(ROLPktDurationSkill, sig, true)) return;
-    if (lockedKey >= 0) rolEnqueueDesyncHitFast(lockedKey);
     emitCorrelatedHumanInput(0, 0.0f, 0.0f);
     if (orig_MuLoginClient_SendDurationSkill) orig_MuLoginClient_SendDurationSkill(client, a1, a2, a3, a4, a5, methodInfo);
 }
@@ -12001,35 +11780,6 @@ static void hook_GameBootstrap_ApplyHeroClassChange(void *self, int clientClass)
 // ==============================================================================
 static bool rolHasLineOfSight(void *bootstrap, TileCoord a, TileCoord b);
 
-struct ROLMonsterSkipEntry {
-    int key;
-    NSTimeInterval until;
-};
-static ROLMonsterSkipEntry s_stuckMonsterList[16] = {};
-static int s_stuckMonsterCursor = 0;
-
-static inline bool isMonsterBlacklisted(int key, NSTimeInterval now) {
-    for (int i = 0; i < 16; i++) {
-        if (s_stuckMonsterList[i].key == key && now < s_stuckMonsterList[i].until) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static inline void blacklistMonsterKey(int key, NSTimeInterval until) {
-    if (key < 0) return;
-    for (int i = 0; i < 16; i++) {
-        if (s_stuckMonsterList[i].key == key) {
-            s_stuckMonsterList[i].until = until;
-            return;
-        }
-    }
-    s_stuckMonsterList[s_stuckMonsterCursor].key = key;
-    s_stuckMonsterList[s_stuckMonsterCursor].until = until;
-    s_stuckMonsterCursor = (s_stuckMonsterCursor + 1) % 16;
-}
-
 static inline float getHeroClassAttackRange() {
     return 0.0f; // Mặc định Game (Tự động theo Skill & Tầm nhìn của game)
 }
@@ -12247,13 +11997,6 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
         if (attackableOnly) {
             if (tx > 0 && ty > 0 && rolHasLineOfSight(self, heroCoord, (TileCoord){tx, ty})) return 1;
             continue;
-        }
-
-        // 6. Kiểm tra blacklist tạm thời (chống kẹt góc/khuất tường)
-        if (isMonsterBlacklisted(key, nowSec)) {
-            if (!(isHeroUnderAtk && dist <= 1.8f)) {
-                continue;
-            }
         }
 
         // 7. CHẾ ĐỘ ĐÁNH HIT-AND-RUN QUÁI CẤP CAO HƠN (< Lv 80):
@@ -16128,10 +15871,7 @@ static void *telemetry_server_worker(void *arg) {
                         s_manualGotoActive = YES;
                         dispatch_async(dispatch_get_main_queue(), ^{
                             if (g_bootstrapInstance) {
-                                ensureHelperStopped(g_bootstrapInstance);
                                 releaseVirtualJoystick(g_bootstrapInstance);
-                                void *p = GameBootstrap_get_Player ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
-                                if (p && PlayerController_Halt) PlayerController_Halt(p);
                             }
                         });
                         resetStepSubTarget();
@@ -20999,7 +20739,6 @@ static void beginGoingToSupplyNpc(void *self, ROLSettings *cfg, NSTimeInterval n
     s_buyingStage = 0;
     s_goingToNpcStartAt = now;
     g_corridorStepIdx = -1;
-    if (self) ensureHelperStopped(self);
     if (self && curMapIdx != s_supplyTownMode && (s_supplyTownMode == 3 || gold >= 2000)) {
         executeWarp(self, (s_supplyTownMode == 0) ? 2 : 3);
         s_lastWarpTime = now;
@@ -21080,7 +20819,6 @@ static void beginGoingToClassGearShop(void *self, ROLSettings *cfg, NSTimeInterv
     }
     if (BatterySaver_Exit) BatterySaver_Exit();
     if (self) {
-        ensureHelperStopped(self);
         releaseVirtualJoystick(self);
         if (curMapIdx != s_gearShopTargetMap) {
             int warpMove = (s_gearShopTargetMap == 0) ? 2 : ((s_gearShopTargetMap == 51) ? 31 : 3);
@@ -22331,17 +22069,6 @@ static void ensureHelperRunning(void *self) {
         return;
     }
 
-    if (s_postWarpHelperRestartPending) {
-        s_postWarpHelperRestartPending = false;
-        clearBootstrapTargetLock(self);
-        // Khởi động lại sạch MU Helper ngay khi bước ra khỏi SafeZone sau Warp để đảm bảo đánh quái 100%!
-        if (isHelperActive(self)) {
-            @try {
-                if (GameBootstrap_StopHelper) GameBootstrap_StopHelper(self, 0);
-            } @catch (id ex) {}
-        }
-    }
-
     if (!isHelperActive(self)) {
         static NSTimeInterval s_lastHelperStartAttempt = 0;
         if (now - s_lastHelperStartAttempt < 1.0) return; // Debounce 1.0s tránh spam StartHelper liên tục
@@ -22365,8 +22092,7 @@ static void ensureHelperRunning(void *self) {
     }
 }
 
-static bool runNativeHelperAtPatrolSpot(void *self, void *player) {
-    ensureHelperRunning(self);
+static bool isNativeHelperBusyAtPatrolSpot(void *self, void *player) {
     if (!isHelperActive(self)) return false;
     return (g_offset_pendingPickup && *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) >= 0) ||
            (g_offset_helperTarget && *(int32_t *)((uintptr_t)self + g_offset_helperTarget) >= 0) ||
@@ -22374,27 +22100,40 @@ static bool runNativeHelperAtPatrolSpot(void *self, void *player) {
 }
 
 static bool hasMonsterInNativeAttackRange(void *self, ROLSettings *cfg) {
+    TileCoord hero = getHeroCurrentCoord(self);
+    if (hero.x <= 0 || hero.y <= 0) return false;
     float range = GameBootstrap_get_AttackRange ? GameBootstrap_get_AttackRange(self) : 0.0f;
     if (!isfinite(range) || range <= 0.0f) {
         range = isHeroUsingBow(self) ? 5.65f : (isHeroDarkKnightClass(cfg) ? 2.2f : 4.5f);
     }
-    return scanMonstersNearHero(self, cfg.currentCoord, range, NULL, NULL, true) > 0;
+    return scanMonstersNearHero(self, hero, range, NULL, NULL, true) > 0;
+}
+
+static bool canFightOnRoute(void *player, bool inTownFallback) {
+    if (!player) return false;
+    return PlayerController_get_InSafeZone ? !PlayerController_get_InSafeZone(player) : !inTownFallback;
 }
 
 static bool waitForCombatBeforeMoving(void *self, void *player, ROLSettings *cfg) {
-    ensureHelperRunning(self);
     bool attacking = player && PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player);
-    bool pickingUp = isHelperActive(self) && g_offset_pendingPickup &&
+    bool helperActive = isHelperActive(self);
+    bool pickingUp = helperActive && g_offset_pendingPickup &&
                     *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) >= 0;
     if (!attacking && !pickingUp && !hasMonsterInNativeAttackRange(self, cfg)) return false;
 
     if (s_autoMoveInFlight) {
-        if (isPlayerWalking(player)) haltAutoWalk(self, player);
+        if (player == s_autoMovePlayer && isPlayerWalking(player)) haltAutoWalk(self, player);
         resetStepSubTarget();
         s_nextAutoMoveAt = fmax(s_nextAutoMoveAt, CACurrentMediaTime() + kAutoMoveRetryDelay);
     }
-    releaseVirtualJoystick(self);
-    g_statusText = @"MU Helper đang dọn quái trong tầm đánh hoặc nhặt đồ.";
+    if (attacking) {
+        g_statusText = @"Chờ dọn quái trong tầm đánh.";
+    } else if (pickingUp) {
+        g_statusText = @"Chờ MU Helper nhặt đồ.";
+    } else {
+        g_statusText = helperActive ? @"Chờ MU Helper dọn hết quái trong tầm đánh."
+                                    : @"Còn quái trong tầm. Bật MU Helper để tiếp tục.";
+    }
     return true;
 }
 
@@ -22446,9 +22185,11 @@ static void ensureHelperStopped(void *self) {
     }
 }
 
-// Giải phóng 100% cờ khóa mục tiêu, lộ trình, joystick, PK & giới hạn FPS khi người chơi bấm Tạm Dừng Auto
+// Tạm dừng điều hướng do tool điều khiển.
 static void rolReleaseAllBotLocksForManualPlay(void *bootstrap) {
+    bool routeWasWalking = s_autoMoveInFlight;
     s_manualGotoActive = NO;
+    g_remoteCmdWarp = NO;
     g_corridorStepIdx = -1;
     g_botState = ROLBotStateIdle;
     resetStepSubTarget();
@@ -22462,18 +22203,11 @@ static void rolReleaseAllBotLocksForManualPlay(void *bootstrap) {
 
     if (bootstrap && (uintptr_t)bootstrap > 0x100000000) {
         releaseVirtualJoystick(bootstrap);
-        ensureHelperStoppedKeepTarget(bootstrap);
-        clearBootstrapTargetLock(bootstrap);
-        setAutoAttackTarget(bootstrap, -1, false);
-        if (g_offset_cfgPkHold > 0) {
-            *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = false;
-        }
-        if (GameBootstrap_HaltWalkOnTile) {
-            @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
-        }
-        void *p = (GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL);
-        if (p && PlayerController_Halt) {
-            @try { PlayerController_Halt(p); } @catch (id ex) {}
+        if (routeWasWalking) {
+            @try {
+                void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
+                if (isPlayerWalking(player)) haltAutoWalk(bootstrap, player);
+            } @catch (id ex) {}
         }
     }
     if (BatterySaver_Exit) {
@@ -23626,7 +23360,6 @@ static bool finishTempZenFarmForWarpIfReady(void *bootstrap, ROLSettings *cfg) {
     s_zenSavedMapName = nil;
     s_zenSavedWaypoints = nil;
     g_corridorStepIdx = -1;
-    ensureHelperStopped(bootstrap);
     g_botState = ROLBotStateNavigatingToSpot;
     g_statusText = [NSString stringWithFormat:@"💰 Đủ %d Zen! Đang biến sang [%@]...", gold, cfg.targetMapName];
     ROL_Log(@"[ROLAuto ZenFarm] ✅ Đã nhặt đủ %d Zen (>= 2000)! Khôi phục bãi [%@] và thực hiện Warp ngay...", gold, cfg.targetMapName);
@@ -25881,10 +25614,11 @@ static inline bool isQ150HuntPriorityActive(ROLSettings *cfg) {
         int y = [alert.textFields[1].text intValue];
         if (x > 0 && y > 0 && x < 256 && y < 256) {
             s_manualGotoActive = YES;
-            ensureHelperStopped(g_bootstrapInstance);
             releaseVirtualJoystick(g_bootstrapInstance);
-            void *p = (GameBootstrap_get_Player && g_bootstrapInstance) ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
-            if (p && PlayerController_Halt) PlayerController_Halt(p);
+            if (s_autoMoveInFlight && g_bootstrapInstance) {
+                void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
+                if (isPlayerWalking(player)) haltAutoWalk(g_bootstrapInstance, player);
+            }
             resetStepSubTarget();
             s_finalTarget = { -1, -1 };
             g_botState = ROLBotStateNavigatingToSpot;
@@ -25931,10 +25665,11 @@ static inline bool isQ150HuntPriorityActive(ROLSettings *cfg) {
                 int tgtM = getMapIndexFromName(cfg.targetMapName);
                 int dist = abs(cfg.currentCoord.x - cfg.targetSpot.x) + abs(cfg.currentCoord.y - cfg.targetSpot.y);
                 if (curM != tgtM || dist > 2) {
-                    ensureHelperStopped(g_bootstrapInstance);
                     releaseVirtualJoystick(g_bootstrapInstance);
-                    void *p = (GameBootstrap_get_Player && g_bootstrapInstance) ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
-                    if (p && PlayerController_Halt) PlayerController_Halt(p);
+                    if (s_autoMoveInFlight && g_bootstrapInstance) {
+                        void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
+                        if (isPlayerWalking(player)) haltAutoWalk(g_bootstrapInstance, player);
+                    }
                     resetStepSubTarget();
                     s_finalTarget = { -1, -1 };
                     g_corridorStepIdx = -1;
@@ -27536,8 +27271,6 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     if (BatterySaver_Exit) {
         BatterySaver_Exit();
     }
-    ensureHelperStopped(g_bootstrapInstance);
-    
     // Yêu cầu: LUÔN WARP VỀ NORIA (Map 3) ĐỂ TIẾP TẾ TẠI ELF LALA
     executeWarp(g_bootstrapInstance, 3);
     s_lastWarpTime = [NSDate timeIntervalSinceReferenceDate];
@@ -29305,11 +29038,12 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
         double restSec = ((arc4random_uniform(100) < 45) ? rolHumanRand(28.0, 58.0) : rolHumanRand(65.0, 160.0)) * (double)rp.tempoScale;
         if (restSec > 180.0) restSec = 180.0;
         s_inWorldRestUntil = now + restSec;
-        stopHelperOnlyIfActive(bootstrap);
         releaseVirtualJoystick(bootstrap);
-        void *pSoft = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
-        if (pSoft && PlayerController_Halt) PlayerController_Halt(pSoft);
-        if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(bootstrap);
+        if (s_autoMoveInFlight) {
+            void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
+            if (isPlayerWalking(player)) haltAutoWalk(bootstrap, player);
+            resetStepSubTarget();
+        }
         ROL_Log(@"[ROLAuto HumanSim] ☕ [%s] Bắt đầu nghỉ mềm tại chỗ %.0fs (giữ phiên đăng nhập, tránh relogin)...",
                 rolArchetypeName(rp.archetype), restSec);
         g_statusText = [NSString stringWithFormat:@"☕ Nghỉ tay tự nhiên tại chỗ %.0fs...", restSec];
@@ -30056,7 +29790,6 @@ static void hook_GameBootstrap_Update(void *self) {
     }
     
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    s_desyncUnityNow = now;
 
     // Mỗi lần khởi động vào game: áp dụng Siêu Mượt 1 lần duy nhất; chỉ chạy dọn RAM định kỳ trên máy >= 3GB RAM (máy 2GB/A9 tránh BIF0 page fault)
     static bool s_didStartupSmoothInit = false;
@@ -30148,11 +29881,24 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     }
     if (g_remoteCmdWarp && (now - s_lastWarpTime >= 2.5)) {
-        g_remoteCmdWarp = NO;
-        releaseVirtualJoystick(self);
-        executeWarp(self, g_remoteCmdWarpMapId);
-        s_lastWarpTime = now;
-        ROL_Log(@"[ROLCluster] 🛡️ Đã thực thi lệnh Warp an toàn tới moveIndex %d trên Unity thread!", g_remoteCmdWarpMapId);
+        ROLSettings *warpCfg = [ROLSettings shared];
+        bool farmRoute = warpCfg.isBotRunning &&
+                         (g_botState == ROLBotStateNavigatingToSpot || g_botState == ROLBotStateFarming);
+        void *warpPlayer = (farmRoute && GameBootstrap_get_Player) ? GameBootstrap_get_Player(self) : NULL;
+        bool waitingForCombat = false;
+        if (warpPlayer) {
+            TileCoord hero = getHeroCurrentCoord(self);
+            bool inTown = isInsideTownSafezone(getCurrentMapIndex(self), hero);
+            waitingForCombat = canFightOnRoute(warpPlayer, inTown) &&
+                               waitForCombatBeforeMoving(self, warpPlayer, warpCfg);
+        }
+        if (!waitingForCombat) {
+            g_remoteCmdWarp = NO;
+            releaseVirtualJoystick(self);
+            executeWarp(self, g_remoteCmdWarpMapId);
+            s_lastWarpTime = now;
+            ROL_Log(@"[ROLCluster] 🛡️ Đã thực thi lệnh Warp an toàn tới moveIndex %d trên Unity thread!", g_remoteCmdWarpMapId);
+        }
     }
     if (g_remoteCmdDepositZen) {
         g_remoteCmdDepositZen = NO;
@@ -31395,10 +31141,8 @@ static void hook_GameBootstrap_Update(void *self) {
     if (s_stationaryModeSelected) {
         s_stationaryModeSelected = false;
         if (cfg.isBotRunning && cfg.combatMode == 0) {
-            ensureHelperStopped(self);
             releaseVirtualJoystick(self);
-            if (player && PlayerController_Halt) PlayerController_Halt(player);
-            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+            if (s_autoMoveInFlight && isPlayerWalking(player)) haltAutoWalk(self, player);
             resetStepSubTarget();
             s_finalTarget = { -1, -1 };
             s_humanActiveTarget = { -1, -1 };
@@ -31442,7 +31186,6 @@ static void hook_GameBootstrap_Update(void *self) {
             s_batterySaverAutoEntered = false;
             s_lastBatterySaverPeriodicCheck = now;
             s_stationaryDriftSince = 0;
-            if (cfg.combatMode != 0 || !inTownSafe) ensureHelperRunning(self);
             if (cfg.combatMode == 0) {
                 g_statusText = [NSString stringWithFormat:@"🎯 Cắm máy MU Helper tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
             } else if (cfg.combatMode == 1) {
@@ -31481,7 +31224,6 @@ static void hook_GameBootstrap_Update(void *self) {
                 return;
             }
             
-            if (cfg.combatMode != 0) ensureHelperRunning(self);
             g_corridorStepIdx = -1;
             g_botState = ROLBotStateNavigatingToSpot;
         }
@@ -31535,7 +31277,6 @@ static void hook_GameBootstrap_Update(void *self) {
             if (login && MuLoginClient_SendNpcTalkClose) @try { MuLoginClient_SendNpcTalkClose(login); } @catch (id ex) {}
             s_autoShopStaleStart = 0;
         } else {
-            stopHelperOnlyIfActive(self);
             // Reset timer treo shop mỗi khi người chơi vừa chạm tay (bán/mua/xem đồ thủ công)
             if (s_lastRealUserTouchTime > 0 && (now - s_lastRealUserTouchTime < 45.0)) {
                 s_autoShopStaleStart = now;
@@ -31740,9 +31481,8 @@ static void hook_GameBootstrap_Update(void *self) {
         double elapsedRevive = now - s_heroRevivalTime;
         if (elapsedRevive < s_humanizedRevivalWait) {
             releaseVirtualJoystick(self);
-            if (player && PlayerController_Halt) PlayerController_Halt(player);
-            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-            ensureHelperStopped(self);
+            if (s_autoMoveInFlight && isPlayerWalking(player)) haltAutoWalk(self, player);
+            resetStepSubTarget();
             g_statusText = [NSString stringWithFormat:@"🛡️ Vừa hồi sinh về Làng! Nghỉ ngơi %.1fs như người thật...", s_humanizedRevivalWait - elapsedRevive];
             return;
         }
@@ -31755,7 +31495,6 @@ static void hook_GameBootstrap_Update(void *self) {
         SafeAStar::s_cachedAStarPath.clear();
         s_farmingStartTime = 0;
         s_batterySaverAutoEntered = false;
-        ensureHelperStopped(self);
 
         // ==============================================================================
         // TÍNH NĂNG 5: DEATH-LOOP GUARD (CHỐNG CHẾT LẶP QUA ĐÊM >= 3 LẦN TRONG 5 PHÚT)
@@ -31869,9 +31608,8 @@ static void hook_GameBootstrap_Update(void *self) {
             }
         } else {
             releaseVirtualJoystick(self);
-            if (player && PlayerController_Halt) PlayerController_Halt(player);
-            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-            ensureHelperStopped(self);
+            if (s_autoMoveInFlight && isPlayerWalking(player)) haltAutoWalk(self, player);
+            resetStepSubTarget();
             if (BatterySaver_Exit) BatterySaver_Exit();
             restorePartyBatteryAndBrightness();
             s_farmingStartTime = 0;
@@ -32323,7 +32061,6 @@ static void hook_GameBootstrap_Update(void *self) {
                             ROL_Log(@"[ROLAuto Ammo] 🏹 Hết sạch %@ (ammo=%d, map=%d, Zen=%d) -> Tự động về Noria gặp Lala mua ngay %d bó!",
                                     (ammoType == 0 ? @"Arrow" : @"Bolt"), ammo, curMapIdxA, goldA, targetBuyQty);
                             if (BatterySaver_Exit) BatterySaver_Exit();
-                            ensureHelperStopped(self);
                             releaseVirtualJoystick(self);
                             if (curMapIdxA != 3) {
                                 executeWarp(self, 3);
@@ -32528,9 +32265,6 @@ static void hook_GameBootstrap_Update(void *self) {
                     s_coordStationaryStartTime = now;
                     ROL_Log(@"[ROLAuto Stagnation] 🚨 PHÁT HIỆN ĐỨNG IM 1 CHỖ TẠI (%d, %d) > %.0fs (combat=0)! Tự động gỡ kẹt chuyển trạm...",
                             cfg.currentCoord.x, cfg.currentCoord.y, maxStationaryAllowed);
-                    setAutoAttackTarget(self, -1, false);
-                    int curAutoTgt = (g_offset_aimTarget > 0) ? *(int32_t *)((uintptr_t)self + g_offset_aimTarget) : -1;
-                    if (curAutoTgt >= 0) blacklistMonsterKey(curAutoTgt, now + 12.0);
                     
                     int nWps = (int)cfg.customPatrolWaypoints.count;
                     if (cfg.combatMode == 2 && nWps > 0) {
@@ -32568,7 +32302,6 @@ run_main_fsm:
     switch (g_botState) {
         case ROLBotStateNavigatingToSpot: {
             bool returningToStationaryTile = cfg.combatMode == 0 && !s_manualGotoActive;
-            if (returningToStationaryTile) stopHelperOnlyIfActive(self);
             if (now - s_lastWarpTime < 2.0) {
                 g_statusText = [NSString stringWithFormat:@"Đang tải bản đồ [%@]...", cfg.targetMapName];
                 break;
@@ -32596,8 +32329,7 @@ run_main_fsm:
             if (s_cachedMonstersNear > 0 || s_cachedAttackersNear > 0) {
                 inTownSafe = false;
             }
-            if (!returningToStationaryTile && !s_manualGotoActive && !inSafeZone && !inTownSafe &&
-                waitForCombatBeforeMoving(self, player, cfg)) break;
+            if (canFightOnRoute(player, inTownSafe) && waitForCombatBeforeMoving(self, player, cfg)) break;
 
             if (!s_manualGotoActive && cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
                 // Tính cổng Warp gần nhất với các điểm ghim & ưu tiên điểm ghim gần cổng Warp nhất (hoặc gần nhân vật nhất nếu đã ở trên cùng map!)
@@ -32713,8 +32445,6 @@ run_main_fsm:
             if (distToSpot <= arriveDist && (!inTownSafe || targetInTown)) {
                 if (waitForAutoMove(self, player, cfg.currentCoord)) break;
                 releaseVirtualJoystick(self);
-                if (player && PlayerController_Halt) PlayerController_Halt(player);
-                if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
                 resetStepSubTarget();
                 s_finalTarget = { -1, -1 };
                 s_humanActiveTarget = { -1, -1 };
@@ -32725,7 +32455,6 @@ run_main_fsm:
                 if (s_manualGotoActive) {
                     s_manualGotoActive = NO;
                     if (isInsideTownSafezone(curMapIdx, cfg.currentCoord) || isInsideTownSafezone(curMapIdx, cfg.targetSpot)) {
-                        ensureHelperStopped(self);
                         g_botState = ROLBotStateIdle;
                         cfg.isBotRunning = NO;
                         cfg.autoResumeOnCrash = NO;
@@ -32743,14 +32472,10 @@ run_main_fsm:
                 s_batterySaverAutoEntered = false;
                 s_lastBatterySaverPeriodicCheck = now;
                 
-                // Khởi động hệ thống chiến đấu NGAY LẬP TỨC để tự vệ và tiêu diệt quái xung quanh
-                if (cfg.enableMuHelper && (!returningToStationaryTile || !inTownSafe)) {
-                    ensureHelperRunning(self);
-                }
                 s_stationaryDriftSince = 0;
                 if (cfg.combatMode == 0) {
                     g_statusText = [NSString stringWithFormat:@"🎯 Đã đến bãi. Cắm máy MU Helper tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
-                    ROL_Log(@"[ROLAuto Nav] ✅ Đã đến bãi train (%d, %d). Kích hoạt MU Helper cắm bãi tại chỗ!",
+                    ROL_Log(@"[ROLAuto Nav] ✅ Đã đến bãi train tại chỗ (%d, %d).",
                             cfg.targetSpot.x, cfg.targetSpot.y);
                 } else if (cfg.combatMode == 1) {
                     g_statusText = [NSString stringWithFormat:@"🎯 Đã đến bãi. Cắm máy bán kính %d ô 🔄", cfg.farmRadius];
@@ -32900,14 +32625,11 @@ run_main_fsm:
                 s_lastBatterySaverPeriodicCheck = now;
                 resetPostSettleHumanSequence(now);
                 releaseVirtualJoystick(self);
-                if (player && PlayerController_Halt) PlayerController_Halt(player);
-                if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
                 resetStepSubTarget();
                 s_finalTarget = { -1, -1 };
                 s_humanActiveTarget = { -1, -1 };
                 
                 s_stationaryDriftSince = 0;
-                if (!returningToStationaryTile || !inTownSafe) ensureHelperRunning(self);
                 if (cfg.combatMode == 0) {
                     g_statusText = [NSString stringWithFormat:@"🎯 Đã đến bãi. Farm tại chỗ (MU Helper) tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
                 } else if (cfg.combatMode == 1) {
@@ -33064,24 +32786,6 @@ run_main_fsm:
                 s_navCoordChangeTime = now;
             }
             
-            // CHỐNG KẸT ĐỨNG IM KHI GẦN ĐÍCH (dist <= 22 ô): nếu đã tiệm cận bãi và có quái vật chặn bước > 1.8s -> chuyển ngay sang Farming
-            if (!returningToStationaryTile && !inTownSafe && distToFinalDest <= 22.0f && s_navCoordChangeTime > 0 && (now - s_navCoordChangeTime > 1.8)) {
-                int stuckMonKey = -1;
-                TileCoord stuckMonCoord = {0, 0};
-                int stuckMonCount = scanMonstersNearHero(self, cfg.currentCoord, 8.5f, &stuckMonKey, &stuckMonCoord);
-                if (stuckMonCount > 0 && stuckMonKey >= 0) {
-                    ROL_Log(@"[ROLAuto Nav] ⚔️ Đứng bất động 1.8s ngoài làng có %d quái tại (%d, %d) -> Chuyển ngay sang Farming tiêu diệt quái!",
-                            stuckMonCount, stuckMonCoord.x, stuckMonCoord.y);
-                    g_corridorStepIdx = -1;
-                    g_botState = ROLBotStateFarming;
-                    s_farmingStartTime = now;
-                    s_lastPatrolMonsterSeen = now;
-                    s_finalTarget = { -1, -1 };
-                    resetStepSubTarget();
-                    break;
-                }
-            }
-
             if (s_navCoordChangeTime > 0 && (now - s_navCoordChangeTime > 6.0)) {
                 if (navigatingAtlans) {
                     replanAutoWalk(self, player, CACurrentMediaTime());
@@ -33134,11 +32838,11 @@ run_main_fsm:
                 if (onAnchor) {
                     s_stationaryDriftSince = 0;
                     if (inSafeZone || inTownSafe) {
-                        stopHelperOnlyIfActive(self);
                         g_statusText = @"Điểm cắm đang ở vùng an toàn.";
                     } else {
-                        ensureHelperRunning(self);
-                        g_statusText = [NSString stringWithFormat:@"MU Helper tại ô (%d, %d)", anchor.x, anchor.y];
+                        g_statusText = [NSString stringWithFormat:(isHelperActive(self) ? @"MU Helper tại ô (%d, %d)"
+                                                                                      : @"Bật MU Helper tại ô (%d, %d)"),
+                                        anchor.x, anchor.y];
                     }
                     break;
                 }
@@ -33148,10 +32852,8 @@ run_main_fsm:
                 bool respawnedInTown = inTownSafe && !isInsideTownSafezone(anchorMap, anchor);
                 if (map != anchorMap || respawnedInTown || currentTime - s_stationaryDriftSince >= 5.0) {
                     s_stationaryDriftSince = 0;
-                    ensureHelperStopped(self);
                     releaseVirtualJoystick(self);
-                    if (player && PlayerController_Halt) PlayerController_Halt(player);
-                    if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+                    if (s_autoMoveInFlight && isPlayerWalking(player)) haltAutoWalk(self, player);
                     resetStepSubTarget();
                     s_finalTarget = { -1, -1 };
                     g_corridorStepIdx = -1;
@@ -33183,92 +32885,10 @@ run_main_fsm:
             }
             
             syncNativeHelperParty(self);
-            s_desyncUnityNow = now;
-            rolResetDesyncGuardForMap(curMapForFarm);
-            if (!inSafeZone && !inTownSafeForFarm && waitForCombatBeforeMoving(self, player, cfg)) {
+            if (canFightOnRoute(player, inTownSafeForFarm) && waitForCombatBeforeMoving(self, player, cfg)) {
                 s_humanProgressTime = now;
                 break;
             }
-
-            // ==============================================================================
-            // XỬ LÝ QUÁI LAG HIỂN THỊ (DESYNC GUARD - CHẠY AN TOÀN TRÊN LUỒNG UNITY):
-            // 1. Đủ 10 lần skill không chết -> Bỏ qua 20s & đổi ngay sang quái khác gần đó
-            // 2. Đủ 6 lần skill chưa chết -> Dịch 3-4 ô để nhử quái đuổi theo đồng bộ vị trí, rồi quay lại giết!
-            // ==============================================================================
-            try {
-                @try {
-                    rolTickDesyncGuardOnUnityThread(self, cfg.currentCoord, now);
-                    if (s_desyncNeedTargetSwitch) {
-                        s_desyncNeedTargetSwitch = false;
-                        s_desyncLureActive = false;
-                        int altKey = rolFindAlternateMonsterKey(self, s_desyncSwitchFromKey, cfg.currentCoord);
-                        if (altKey >= 0) {
-                            // Chỉ giải phóng khóa mục tiêu lag (-1) để MU Helper gốc tự gọi HelperEngage khóa đúng con quái kế tiếp (tuyệt đối không ghi thẳng key vào _helperTarget!)
-                            clearBootstrapTargetLock(self);
-                            g_statusText = [NSString stringWithFormat:@"🔄 Quái cũ lag (10 lần không chết) -> Nhường MU Helper chuyển sang quái mới (key=%d)!", altKey];
-                            ROL_Log(@"[ROLAuto DesyncGuard] ✅ Đã bỏ khóa quái lag key=%d -> MU Helper tự chọn quái gần nhất (gợi ý key=%d)!", s_desyncSwitchFromKey, altKey);
-                        } else {
-                            s_desyncLureMobKey = s_desyncSwitchFromKey;
-                            s_desyncLureRequested = true;
-                        }
-                    }
-                    if (s_desyncLureRequested && !inTownSafeForFarm && cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0) {
-                        s_desyncLureRequested = false;
-                        int mobX = -1, mobY = -1;
-                        if (s_desyncLureMobKey >= 0 && g_offset_npcs > 0) {
-                            void *npcMgrL = *(void **)((uintptr_t)self + g_offset_npcs);
-                            if (npcMgrL && (uintptr_t)npcMgrL > 0x100000000 && NpcManager_TryGetTile) {
-                                NpcManager_TryGetTile(npcMgrL, s_desyncLureMobKey, &mobX, &mobY);
-                            }
-                        }
-                        static const int kLureDx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
-                        static const int kLureDy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
-                        TileCoord bestLure = { 0, 0 };
-                        float bestLureScore = -1e9f;
-                        int startDir = (int)arc4random_uniform(8);
-                        for (int distStep = 4; distStep >= 3 && bestLure.x <= 0; --distStep) {
-                            for (int k = 0; k < 8; ++k) {
-                                int dIdx = (startDir + k) % 8;
-                                int cx = cfg.currentCoord.x + kLureDx[dIdx] * distStep;
-                                int cy = cfg.currentCoord.y + kLureDy[dIdx] * distStep;
-                                if (cx < 4 || cx > 251 || cy < 4 || cy > 251) continue;
-                                TileCoord cand = { cx, cy };
-                                if (isInsideTownSafezone(curMapForFarm, cand)) continue;
-                                if (!SafeAStar::isRawWalkable(self, cx, cy)) continue;
-                                float sc = (mobX > 0 && mobY > 0) ? hypotf((float)(cx - mobX), (float)(cy - mobY)) : (float)distStep;
-                                if (sc > bestLureScore) {
-                                    bestLureScore = sc;
-                                    bestLure = cand;
-                                }
-                            }
-                        }
-                        if (bestLure.x > 0 && bestLure.y > 0) {
-                            s_desyncLureTarget = bestLure;
-                            s_desyncLureActive = true;
-                            s_desyncLureUntil = now + 2.3;
-                            clearBootstrapTargetLock(self);
-                            ROL_Log(@"[ROLAuto DesyncGuard] 🏃 Dịch chuyển 3-4 ô từ (%d,%d) -> (%d,%d) để kéo quái lag đuổi theo!",
-                                    cfg.currentCoord.x, cfg.currentCoord.y, bestLure.x, bestLure.y);
-                        }
-                    }
-                    if (s_desyncLureActive) {
-                        float dLure = hypotf((float)(cfg.currentCoord.x - s_desyncLureTarget.x),
-                                             (float)(cfg.currentCoord.y - s_desyncLureTarget.y));
-                        if (dLure <= 1.25f || now >= s_desyncLureUntil || inTownSafeForFarm) {
-                            s_desyncLureActive = false;
-                            releaseVirtualJoystick(self);
-                            ROL_Log(@"[ROLAuto DesyncGuard] ✅ Đã dịch xong tới (%d,%d) -> Quay lại tiêu diệt quái!",
-                                    cfg.currentCoord.x, cfg.currentCoord.y);
-                        } else {
-                            clearBootstrapTargetLock(self);
-                            stepTowardsTarget(self, cfg.currentCoord, s_desyncLureTarget);
-                            g_statusText = [NSString stringWithFormat:@"👻 Quái lag -> Dịch 3-4 ô (%d,%d) kéo quái đuổi theo...",
-                                            s_desyncLureTarget.x, s_desyncLureTarget.y];
-                            break;
-                        }
-                    }
-                } @catch (id ex) {}
-            } catch (...) {}
 
             // ==============================================================================
             // TỰ ĐỘNG GHI NHỚ BÃI ĐÁNH CUỐI CÙNG LÀM BÃI TRAIN MẶC ĐỊNH
@@ -33379,7 +32999,6 @@ run_main_fsm:
                 s_farmingStartTime = 0;
                 s_batterySaverAutoEntered = false;
                 s_lastBatterySaverPeriodicCheck = 0;
-                ensureHelperStopped(self);
                 g_corridorStepIdx = -1;
 
                 // Van an toàn: chết >= 2 lần trong 3 phút -> tạm hạ xuống lộ trình thấp hơn 1 bậc trong 10 phút!
@@ -33406,27 +33025,6 @@ run_main_fsm:
                 break;
             }
 
-            // ==============================================================================
-            // 3. THỰC THI CHIẾN ĐẤU THEO 3 CHẾ ĐỘ (LUÔN DUY TRÌ MU HELPER BẬT SUỐT QUÁ TRÌNH TRAIN)
-            // ==============================================================================
-            ensureHelperRunning(self);
-
-            // GIẢI PHÓNG KHÓA XÁC QUÁI ĐÃ CHẾT AN TOÀN CHO MU HELPER GỐC:
-            // Chỉ giải phóng về -1 (clearBootstrapTargetLock) khi _helperTarget đang kẹt vào quái đã chết,
-            // để chính MU Helper gốc tự gọi HelperEngage khóa con quái sống kế tiếp ngay frame sau (không bao giờ ghi thẳng key sống vào _helperTarget!).
-            if (!inTownSafeForFarm && isHelperActive(self) && g_offset_helperTarget > 0 && g_offset_npcs > 0 && NpcManager_IsDead) {
-                try {
-                    @try {
-                        int32_t curHlpKey = *(int32_t *)((uintptr_t)self + g_offset_helperTarget);
-                        if (curHlpKey >= 0) {
-                            void *npcMgrFast = *(void **)((uintptr_t)self + g_offset_npcs);
-                            if (npcMgrFast && (uintptr_t)npcMgrFast >= 0x100000000 && NpcManager_IsDead(npcMgrFast, curHlpKey)) {
-                                clearBootstrapTargetLock(self);
-                            }
-                        }
-                    } @catch (id ex) {}
-                } catch (...) {}
-            }
             if (cfg.combatMode == 1) {
                 // ==============================================================================
                 // CHẾ ĐỘ 1: TUẦN TRA & CHIẾN ĐẤU TRONG BÁN KÍNH QUANH BÃI (3, 6, 9, 12 Ô)
@@ -33503,7 +33101,6 @@ run_main_fsm:
                 }
                 int numWps = (int)wpsSnap.count;
                 if (numWps == 0) {
-                    ensureHelperRunning(self);
                     g_statusText = @"⚠️ Chưa có trạm tuần tra! Bấm '➕ THÊM ĐIỂM' trong tab TUẦN TRA";
                     break;
                 }
@@ -33587,7 +33184,6 @@ run_main_fsm:
                     s_mazeStationTrackIdx = s_patrolStationIdx;
                     s_mazeStationEnteredAt = now;
                     s_mazeForwardCruiseUntil = now + 4.5;
-                    setAutoAttackTarget(self, -1, false);
                     ROL_Log(@"[ROLAuto Patrol] 🏃 Quét tiếp bãi rộng -> Trạm [%d/%d] (%d, %d)!",
                             s_patrolStationIdx + 1, numWps, s_humanActiveTarget.x, s_humanActiveTarget.y);
                 }
@@ -33687,7 +33283,7 @@ run_main_fsm:
                         }
                     }
                     if (s_scoutLocked) {
-                        bool lockHelperBusy = runNativeHelperAtPatrolSpot(self, player);
+                        bool lockHelperBusy = isNativeHelperBusyAtPatrolSpot(self, player);
                         float dLock = hypotf((float)(cfg.currentCoord.x - s_scoutLockedCoord.x), (float)(cfg.currentCoord.y - s_scoutLockedCoord.y));
                         if (!lockHelperBusy && dLock > 6.5f) {
                             stepTowardsTarget(self, cfg.currentCoord, s_scoutLockedCoord);
@@ -33801,8 +33397,6 @@ run_main_fsm:
                     s_patrolHumanPauseUntil = now + breathDur;
                     s_nextPatrolBreatherAt = now + rolHumanRand(900.0, 1500.0);
                     s_humanProgressTime = now;
-                    releaseVirtualJoystick(self);
-                    if (player && PlayerController_Halt) PlayerController_Halt(player);
                     g_statusText = [NSString stringWithFormat:@"☕ Dừng quan sát ngắn (%.1fs)...", breathDur];
                     break;
                 }
@@ -34145,10 +33739,6 @@ run_main_fsm:
                 s_batterySaverAutoEntered = false;
                 s_lastBatterySaverPeriodicCheck = 0;
                 if (isDeadWatchdog) {
-                    ensureHelperStopped(self);
-                }
-                
-                if (isDeadWatchdog) {
                     g_statusText = @"💀 Nhân vật tử vong! Đang hồi sinh về làng...";
                     ROL_Log(@"[ROLAuto Watchdog] 💀 Nhân vật đã tử vong tại (%d, %d)! Chờ hồi sinh về làng...", cfg.currentCoord.x, cfg.currentCoord.y);
                 }
@@ -34332,7 +33922,6 @@ run_main_fsm:
                 }
                 g_corridorStepIdx = -1;
                 g_statusText = [NSString stringWithFormat:@"Đang tới %@ (%d, %d)...", supplyLabel, lorWp.x, lorWp.y];
-                ensureHelperStopped(self);
                 stepTowardsTarget(self, cfg.currentCoord, lorWp);
                 break;
             }
@@ -34361,7 +33950,6 @@ run_main_fsm:
                 }
                 g_corridorStepIdx = -1;
                 g_statusText = [NSString stringWithFormat:@"Đang vào cổng làng Noria tới Lala (%d, %d)...", gateTarget.x, gateTarget.y];
-                ensureHelperStopped(self);
                 stepTowardsTarget(self, cfg.currentCoord, gateTarget);
                 break;
             }
@@ -34373,7 +33961,6 @@ run_main_fsm:
                 targetWp = (TileCoord){ 175, 117 };
             }
             g_statusText = [NSString stringWithFormat:@"Đang tới %@ (%d, %d)...", supplyLabel, targetWp.x, targetWp.y];
-            ensureHelperStopped(self);
             stepTowardsTarget(self, cfg.currentCoord, targetWp);
             break;
         }
@@ -35334,7 +34921,6 @@ run_main_fsm:
                     nextWp = gearNpcStand;
                 }
             }
-            ensureHelperStopped(self);
             stepTowardsTarget(self, cfg.currentCoord, nextWp);
             g_statusText = [NSString stringWithFormat:@"🛡️ Đang tới Shop %@ (%d, %d)...", gearNpcLabel, nextWp.x, nextWp.y];
             break;
